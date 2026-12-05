@@ -102,10 +102,11 @@ if you use a different font size or display scaling.
 | Click an option | Highlight it; click it again to pick it |
 | Click anywhere off the menus (or Esc) | Clear the highlight. Any arrow key, or a click on an option, brings it back |
 | Scroll wheel over a menu | Move its highlight |
-| `q`, or click **Leave Casino** | Leave the casino |
+| `q`, or click **q Exit Casino** | Leave the casino (the keys sit on the line under the menus, beside your bankroll, ending flush with the right-hand menus) |
 
-Every game leaves the same two ways, both saving first: **`exit`** takes you
-back to the casino floor, and **`quit`** closes Baddie's Casino entirely.
+Every game leaves the same two ways, both saving first and cashing your chips
+back in: **`exit`** takes you back to the casino floor, and **`quit`** closes
+Baddie's Casino entirely. Closing the Terminal window cashes them in too.
 `exit` opens the floor even if you started the game on its own (`python3 -m
 blackjack`); if you started it with `--db FILE`, blackjack picked from that
 floor keeps using the same file.
@@ -118,12 +119,50 @@ keeps two things apart: what the **games** have won or lost (a running total
 per game), and what **you** have deposited or withdrawn (each one listed with
 its date, amount, and the balance after it). Both go into the balance:
 
-    balance = deposited − withdrawn + what the games have won
+    balance        = deposited − withdrawn + what the games have won
+    Total Bankroll = balance − the chips at the tables right now
 
 Money moves in and out from the floor's Bank menu, or from inside blackjack
 with its `bank` commands (`bank add N`, `bank N`, `bank reset`), each
 recorded as a deposit or withdrawal. A game reports its results to the bank
 every time it saves (after every round, and on quit).
+
+**Chips: buying in and cashing out.** Every game opens on a buy-in window
+(the game's name in gold on its top line, your bankroll above **Cancel** and
+**Play**). Type an amount, in $5 steps, and it suggests a chip mix — a few
+of the biggest chips that make sense for the table, then smaller ones — or
+count chips out yourself (the amount adds itself up); either can be changed
+before **Play**. ↑/↓ move between the fields, `+`/`-` step the highlighted
+one, Enter on a field goes to Play and Enter again plays; Esc (or Cancel)
+goes back to the floor without buying anything. The window takes clicks and
+the scroll wheel too.
+
+The buy-in moves from your **Total Bankroll** to a **seat** at the table, as
+your **Session Balance**: the bank file lists each seat (which game, what
+was bought in, the chips, its balance as of the last round). Wins and losses
+settle against the Session Balance only — the Total Bankroll moves on
+buy-ins, cash-outs, deposits, and withdrawals. When the game ends — `exit`,
+`quit`, or the Terminal window closing — the Session Balance goes back into
+the Total Bankroll and the seat closes. A seat whose game died without
+leaving (killed, a power cut) is cashed out at its last saved balance the
+next time any program opens the bank, which says so. The Transactions list
+shows buy-ins and cash-outs alongside deposits and withdrawals.
+
+| Chip | blue | pink | red | green | black | purple | yellow | orange | plaque (deep maroon) |
+|---|---|---|---|---|---|---|---|---|---|
+| Value | $1 | $2.50 | $5 | $25 | $100 | $500 | $1,000 | $5,000 | $25,000 |
+
+At the table, `buyin 10000` buys the biggest chips that make the amount and
+`buyin green8 red20 black2` exactly those chips (the ATM at the table); both
+come out of the Total Bankroll. `colorup black5 purple` trades five blacks
+for a purple — only ever up, and the Session Balance doesn't change.
+
+A bet is made from the chips you hold. When they can't make it exactly, the
+dealer makes change: the smallest chip bigger than what's needed is broken
+into smaller ones (the message line says so). Winnings are paid in chips no
+bigger than the bet that won them, so a $10 bet's 3:2 blackjack comes back
+as reds and a pink; any odd cents (a 6:5 payout on an odd bet, say) are kept
+as loose change and become a blue chip once they reach $1.
 
 Every change is written to the bank file straight away (atomically, under a
 lock), so two programs sharing it, such as the same game open in two
@@ -154,31 +193,64 @@ realistic table.
 
 **Table & dealing**
 
-- **Full-screen curses UI** that launches maximized and dynamically
-  re-centers the whole table (cards, wagers, results, stats) around whatever
-  terminal size it gets.
+- **Full screen, on black.** On macOS's Terminal the casino puts its window
+  into full screen when it starts and switches it to the black **Pro**
+  profile (putting your own profile back when it closes); a window that
+  leaves full screen gets "Baddie's Casino needs a full-screen terminal to
+  play. Please return to full-screen." until it's back (Esc leaves the game
+  instead). Entering full screen by itself takes the Accessibility permission
+  for Terminal (System Settings › Privacy & Security › Accessibility);
+  without it the window is zoomed as large as it goes and ⌃⌘F does the
+  rest. Other terminals can't be asked, so there only the window's size is
+  checked. `BADDIES_ALLOW_WINDOWED=1` turns all of it off. The whole table
+  (cards, wagers, results, stats) re-centers around whatever size it gets.
 - **A felt table inside a gold rail**: the window's border is a gold
   double-line rail, and the whole playing area — from the dealer's crease
   down through the betting spots — sits on dark-green felt, wall to wall,
   with every value, prompt, and spot on top of it. The table's margins, out
-  to the rail on either side, are filled with the crease's `▓`. The spot being played
+  to the rail on either side, are filled with the crease's `▓`, and the rail
+  itself — along the top, down the sides, and the gold line under the spots —
+  sits on the felt's green. The spot being played
   (the hand whose turn it is, or the one being asked Insurance? / Even
   Money? / Surrender? / Double?) sits on brighter felt.
-- **The header**: "Baddie's Casino™" over "Blackjack", then a gold
-  double-line divider across the screen, then two bars running wall to wall
-  inside the rail, their text out near it. The blue bar is every game rule
-  — decks, penetration, **3:2** or **6:5**, **S17** or **H17**, surrender
-  (late / early / none), DAS, RSA — with the cards left at the left and your
-  bankroll at the right; the red bar is the table's limits — **TABLE: Min
-  $25 – Max $5,000 • All Side Bets are Min $5 – Max $100** (bet by bet when
-  the side bets' limits differ, shortened to "$5–$100" if that's too long
-  for the window) — with the running/true count at the left and the round's
-  Net Return at the right.
-- **The rules printed on the felt**, in gold on a gold line between the
-  dealer and the players, as the shoe in play deals them: **BLACKJACK PAYS 3
+- **The top of the table**: the felt runs right up to the gold rail. Top
+  right, right-aligned together: your **Total Bankroll** in gold, the
+  **Session Balance** under it (a dim yellow label, a white figure), and
+  under that a small **chip chart** — each chip's color and value over how
+  many you hold (a dim dot for none). In the middle, over the dealer's
+  crease, the **dealer's chip rack**: 21 tubes of chips side by side in a
+  gray frame, no wider than the crease — the $5,000s in the middle, then
+  out to either side the $1,000s, $500s, two tubes each of $100s, $25s and
+  reds, a pink and a blue — always full, but for the empty bottom of each
+  tube, as on a real table. (It's drawn in solid colors, with a seam under
+  each chip, so it reads the same whatever font the terminal uses.) On the
+  crease's top border, either side of the peek, the **dealer's name** in
+  bold and, once there's a hand, the **dealer's total**. Top left, in gold,
+  the table's limits — **TABLE: Min $25 – Max $5,000 • All Side Bets are
+  Min $5 – Max $100** (bet by bet when the side bets' limits differ,
+  shortened to "$5–$100" if that's too long for the room left of the rack,
+  or split over two lines, the table's then the side bets'). Under them,
+  the round's **Net Return** while a round is on, and **\* Rule Changes
+  Pending \*** under that while a rule change waits for the next shoe. The running/true count sits on the
+  line under the discard tray, centered. The deck count, penetration and
+  the other rules are on the `gamerules` window. The title, **Baddie's
+  Casino™ | Classic Blackjack**, sits centered in the bottom rail.
+- **Room to breathe**: on a window taller than the 52 rows the table needs,
+  up to six spare rows open up — one between the Session Balance and the
+  chip chart (the chip rack grows into it), four between the dealer's felt
+  and the players' hands, one between the move buttons and the side bets'
+  results.
+- **The rules printed on the felt**, in ochre on a banner of grass green
+  darker than the felt, on the line right under the dealer's crease — like
+  the insurance line on a real table — as the shoe in play deals them: **BLACKJACK PAYS 3
   TO 2** (or **6 TO 5**) · **DEALER STANDS** (or **HITS**) **ON SOFT 17** ·
   **INSURANCE PAYS 2 TO 1**. A change to either rule shows once it takes
   effect, with the next shoe.
+- **The casino's logo** — **BADDIE'S**, 82 columns by 5 rows, built like the
+  title screen's sign — sits in that darker green in the middle of the felt
+  between the rules and the players' spots. The cards are dealt right over
+  it, covering it where they lie, and it shows whole again once they're
+  cleared away. (A terminal that can't redefine its colors leaves it off.)
 - **Cards that look like cards**: solid white, with the rank and suit in
   black or red, their edges squared off half a cell in, with a dark shadow
   right up against them all round — where cards fan out over each other (or
@@ -188,49 +260,66 @@ realistic table.
   like a casino, the table alternates decks shoe by shoe: blue backs on the
   first shoe, red on the next, and so on.
 - **The shoe and the discard tray**, either side of the dealer's crease as
-  you'd see them across a casino table: the shoe on the right, its stack of
+  you'd see them across a casino table: the shoe on the right — its right
+  edge in line with the chip chart's $5K chip, the tray as far in from the
+  left rail — its stack of
   cards (in this shoe's back color) emptying as it's dealt, with the yellow
   **cut card** in the stack coming up toward the front — when it reaches the
   front, the shoe is done; the tray on the left, filling as each round's
   cards are cleared away. Each sits in a thin gray frame and shows its count
   in cards and decks, so between them they're a penetration gauge to
   practice your true count against.
-- **Betting spots and chips**: each spot is a patch of shaded felt with no
-  border. The main wager's is a beige rectangle — mid shade `▒` round its
-  edge, light shade `░` along the middle where the chip sits — and each side
-  bet's a rounded patch of `░` in its own color. A main wager of $0 shows a
-  `▼` where its chip would be. A main wager sits on a chip in casino colors for its size — white
-  under $5, red $5, green $25, black $100, purple $500, yellow $1,000,
-  orange $5,000 — and a side bet's amount on a solid pill in its spot's
-  color, both readable on the shading around them. A spot that's sitting
-  out the round is dimmed; Power Poker's goes a muted magenta instead,
-  since dimming fades it into the felt.
-- **Three always-visible spots** — Hand #1 sits center, Hand #2 fills to the
-  left, Hand #3 fills to the right — separated by `▓` dividers matching the
+- **Betting spots and chips**: the main wager's spot is a patch of shaded
+  felt with no border, a beige rectangle — mid shade `▒` round its edge,
+  light shade `░` along the middle where the chip sits. A main wager of $0
+  shows a `▼` where its chip would be. A main wager sits on the biggest chip it reaches, in
+  the same colors as your chips in the chip chart and the buy-in window —
+  blue $1, pink $2.50, red $5, green $25, black $100, purple $500, yellow
+  $1,000, orange $5,000, the maroon plaque $25,000. Right under it, the
+  side bets, each a single line of solid color — Power Poker magenta,
+  Star 21 green, Dealer Buster orange — with the bet's name in full, or
+  its amount once it's bet, and "Off" in gray for a side bet the table
+  isn't offering. A spot that's sitting out the round is dimmed, its side
+  bets going muted shades of their colors (the terminal's dim only fades
+  the words, not the color behind them).
+- **Four spots, always on screen** — separated by `▓` dividers matching the
   dealer's crease, evenly spaced with any leftover width left unused on the
-  far right.
+  far right. A session sits down at an open table: a bet on a spot is what
+  makes it yours, and you can start on any of the four. For more hands, bet
+  on an open spot next to one you're playing — up to three, side by side
+  (two on a single deck); a bet of 0 gives a spot up again, from either end
+  of yours (its side bets go with it). Spots are numbered from first base,
+  the dealer's left — the right as you see it — as the history log records
+  them.
+- **Dealing**: once a spot's bet on, the dealer's banner — the line in the
+  crease where DEALER BUST shows — turns light blue and says **Click or
+  Press 'Return' to Deal**: click it, or press RETURN. The move buttons
+  (Hit and Stand, then a row down Double, Split and Surrender) show under
+  the hand being played once the round's on.
 - **Real-table dealing order**: cards are dealt, and prompts/actions are
-  taken, rightmost active spot first working left (mirroring how a live
-  dealer works around a table), not left-to-right. The initial deal animates
-  one card at a time (250ms/card) in that same order.
+  taken, from the dealer's left to right — the rightmost spot you're playing
+  first, working left (mirroring how a live dealer works around a table),
+  not left-to-right. The initial deal animates one card at a time
+  (250ms/card) in that same order.
 - **Dealer card stack**: before the hole card is revealed, the dealer's two
   cards render as a real stack — the up-card fully visible on top, the hole
   card's back peeking out just below and to the right of it — instead of
   sitting side by side. Once revealed (or during the dealer's own turn), it
   switches to the same fanned row every other hand uses.
 - **Dealer's crease**: a `▓`-bordered panel of `░` felt grain frames the
-  dealer's hand — its top border is the felt's first row, just under the red
-  status bar; its sides run down the same dividers that separate the three
-  spot columns; its bottom border is its own row just past the dealer's
-  banner line. Dead center on the top border sits the **dealer's peek**: five
-  gray `▒` cells (six on an even-width border), the middle one or two a
-  darker `▓`, like the peek window on a real table. Left of the peek, the
-  **dealer's name**; right of it, once there's a hand, the **dealer's
-  total** — each centered in its half of the border, on a clear strip of
-  plain felt. Inside the crease, top to bottom: a row of grain, the cards
-  lying on the felt, then (one line clear of the revealed cards) a full-width
+  dealer's hand, running between the discard tray and the shoe — its right
+  edge under the left edge of the chip chart's $1 chip, and as far from the
+  tray as that is from the shoe; its bottom border is its own row just past the
+  dealer's banner line. Dead center on the top border sits the **dealer's
+  peek**: five gray `▒` cells (six on an even-width border), the middle one
+  or two a darker `▓`, like the peek window on a real table — with the
+  dealer's name left of it and total right of it (see **The top of the
+  table**). Inside
+  the crease, top to bottom: a row of grain, the cards lying on the felt,
+  then (one line clear of the revealed cards) a centered
   **DEALER BLACKJACK** (white on maroon) or **DEALER BUST** (yellow on
-  bright red) banner when either happens. On the rare hand big enough to
+  bright red) banner when either happens — and, before a round, the
+  light-blue banner to deal. On the rare hand big enough to
   spill past it, the cards simply draw over the border rather than getting
   clipped or hidden. Each player column's own `▓` divider, by contrast, only
   starts at the settlement-banner row right above the wager box — it
@@ -240,9 +329,20 @@ realistic table.
   hands' collapsed values, directly above the cards (no gap) — cards —
   the current hand's value (doubling as the Early Surrender?/Insurance?/
   Even Money?/Double? prompt when one applies) directly below the cards,
-  no gap — the main settlement banner — the wager box — the side-bet
-  boxes — the side-bet banner. The rare 13+-card overflow ticker moved
-  down below the side-bet banner, out of the way of the main flow. A
+  no gap — the main settlement banner (until the hand settles, that line
+  holds the **dealer's bet**: a little gold spot centered over the wager)
+  — the wager box — the side bets, one
+  line right under it — a row of felt — Hit and Stand — a row of felt —
+  Double, Split and Surrender — a row of felt (where the rare 13+-card
+  overflow ticker goes) — and, along the felt's last two rows, the side
+  bets' results: the winning label(s) taking turns on one banner, then the
+  combined total. So the buttons never cover a result, and a side bet that
+  wins on the deal shows while you play the hand. Once the round's over and
+  the buttons are gone, the results spread out into that space: a banner
+  each, stacked up from the felt's last row — the dealer's bet (**MATT
+  TAKES $20** in gold when the hand won; **DEALER'S BET RETURNED** on a
+  push; **DEALER'S BET LOST**), then each side bet that won, by name
+  (**STAR 21: ANY 20**), and Insurance, then the side bets' total under them. A
   split-ace spot is the one exception to the "collapsed values above the
   cards" convention above: since every ace-split hand is shown in full at
   once (see **Multi-hand play & splits** below), each hand's own value
@@ -251,7 +351,12 @@ realistic table.
 - **A gold double-line divider closes out the table**, just under the side
   bets: below it, the command-line section (the hint/message line and the
   input line) and then the stats/payout panel run the full width of the
-  window, out near the rail — only the table keeps its margins.
+  window, out near the rail — only the table keeps its margins. The command
+  line reads "Enter command here" in gray until you type. The payout tables
+  and the Session and Lifetime stats under it sit centered, as much room
+  left of them as right. The line over it says what your last command or
+  move did for a few seconds (a long message a little longer), then goes
+  back to the hint for what to do next, so nothing stale sits there.
 
 **Configurable table rules** (all changeable live via commands, no restart
 required)
@@ -291,8 +396,8 @@ immediately.
 
 **Multi-hand play & splits**
 
-- Bet and play 1–3 simultaneous hands per round (1–2 on a single-deck
-  shoe — see **Deck-size limits and running out of cards** below).
+- Bet and play 1–3 spots per round, side by side, of the table's four (1–2
+  on a single-deck shoe — see **Deck-size limits and running out of cards** below).
 - Splits (up to the configured max, including resplit aces) are tracked
   independently per hand, each playing out in turn in table order.
 - A split spot's settlement banner tallies its hands in words — e.g.
@@ -321,9 +426,9 @@ most a round is likely to use, and the small shoes have tighter rules:
 - **A single deck** only starts a round with at least **24 cards left**, so
   no new round starts once more than 28 cards (about 54%) have been dealt —
   the shoe is reshuffled first — whatever `deckpen` says (a shallower
-  `deckpen` still applies). It's also held to **at most 2 hands** per round —
-  1 or 2, and you can change it any time between rounds (`hands N`, or funding
-  or clearing Hand #2 in the wager grid); `hands 3` and funding Hand #3 are
+  `deckpen` still applies). It's also held to **at most 2 spots** per round —
+  1 or 2, and you can change it any time between rounds by betting on a
+  spot or giving one up in the wager grid; a bet on a third spot is
   refused — and to **one split per hand**: a spot splits into at most 2
   hands, so `splitmax` and `rsa on maxsplit` are held to 2 (aces can be split
   once but never resplit). Your own `splitmax`/`rsa` settings aren't
@@ -333,18 +438,18 @@ most a round is likely to use, and the small shoes have tighter rules:
   than 15 cards left.
 - **Three or more decks** need **16 cards plus 12 for every hand you're
   playing** left when a round starts: 28 for 1 hand, 40 for 2, 52 for 3. The
-  shoe is cut early if a deeper `deckpen` would go past that, and changing
-  `hands` between rounds reshuffles right away if the shoe is now too short
-  for the new number of hands, before you size a bet against its count. The
+  shoe is cut early if a deeper `deckpen` would go past that, and a bet on
+  another spot between rounds reshuffles right away if the shoe is now too
+  short for that many hands, before you size a bet against its count. The
   floors come from measurement: over 200,000 rounds per row, one round never
   drew more than 25 cards with 1 hand, 37 with 2, or 44 with 3 — even for a
   player who splits and hits at every chance — so each floor clears the worst
   round seen.
 
 The blue rules-summary line and `gamerules` show the depth a shoe is really
-cut at, and the history log records it. Switching to one deck from a game
-with 3 hands set (`decks 1`, then the next shuffle) cuts the hands back to 2
-automatically.
+cut at, and the history log records it. Switching to one deck while
+playing 3 spots (`decks 1`, then the next shuffle) gives up the one dealt
+last automatically.
 
 *The failsafe.* If a shoe runs out in the middle of a round anyway, the game
 does what a dealer does: **the discards are shuffled back in and the round
@@ -352,7 +457,7 @@ carries on.** Every card already on the table stays put; everything else —
 including cards from earlier rounds — is shuffled into a fresh order, with the
 table cards counted as already dealt from it. That means the count starts
 over: the running count becomes the Hi-Lo total of the cards on the table, and
-the true count and "Cards Left" follow from the new shuffle. A "\*\* NEW SHOE
+the true count and the shoe's count follow from the new shuffle. A "\*\* NEW SHOE
 \*\*" flash and a message tell you it happened. Rules queued for the next
 shuffle are not applied mid-round. In the history log the exhausted shoe closes
 with every card dealt, a new shoe row is opened (`cut_reason` `mid_round`),
@@ -515,9 +620,15 @@ reference while you play.
 
 **Sound effects**
 
-Optional audio cues, played through whichever of `afplay`/`paplay`/
-`aplay`/`ffplay`/`mpg123` is on your system `PATH` — the game runs
-completely fine with no sound at all if none of those are found. Drop the
+Optional audio cues. On macOS one small player (macOS's own `NSSound`,
+through `osascript`) starts with the game, loads every sound once, and plays
+each cue the moment it's asked — no new process per sound, and at most four
+copies of a sound at once (the oldest is cut off), so a fast deal stays
+crisp and doesn't stutter the Mac's other audio. Elsewhere (or on a Mac
+where that player can't start) they play through whichever of `afplay`/
+`paplay`/`aplay`/`ffplay`/`mpg123` is on your system `PATH` (at most four at
+once); the game runs completely fine with no sound at all
+if none of those are found. Drop the
 matching file into `blackjack/sounds/` (see that folder's own
 `README.md`) and it plays automatically, no restart or config needed:
 
@@ -535,7 +646,7 @@ adds a sound beyond the ordinary card-deal ones.
 
 **Bankroll and statistics**
 
-- A **lifetime** panel and a **session** panel, side by side, both read
+- A **lifetime** panel and a **session** panel, side by side (a dotted line between them), both read
   straight from the history database (see **Data storage**) — the Main UI
   shows both in full (2 sub-columns apiece); the full-screen `stats` command shows the same two tables, plus
   a dedicated payout/occurrence table per side bet underneath them (see
@@ -544,15 +655,17 @@ adds a sound beyond the ordinary card-deal ones.
   staggers row to row.
 - **Lifetime**: EV % (on main wagers only), total lifetime/main-bet/
   side-bet P/L $, Power Poker P/L $, Star 21 P/L $, Dealer Buster P/L $,
-  sessions played, total hands dealt, wins/losses/pushes/surrenders.
+  total dealer tips $ (what your dealer's bets have cost you — see
+  **Dealers**), sessions played, total hands dealt, wins/losses/pushes/surrenders.
 - **Session**: player/dealer wins, pushes, surrenders, doubles, splits,
   player/dealer blackjacks, Dealer 21s (every round the dealer's hand made
   21, blackjacks included), shoes played (in quarter shoes, from 0.00 at
   the start of a session: each shoe counts by how far it's been played
   toward its cut card, so it reads 0.25 → 0.50 → 0.75 → 1.00 → 1.25 … as
   you play; a shoe replaced early with `newshoe` counts only the part
-  played), hands dealt, session/main/side-bet P/L $, aces split (the number of times you split a pair of
-  aces, not the number of aces involved), tens split (same, for ten-value
+  played), hands dealt, session/main/side-bet P/L $, dealer tips $ (the
+  session's, as above), aces / tens split on one row (the number of times you split a pair of
+  aces, not the number of aces involved; the same for ten-value
   pairs), dealer busts, and your **current streak** — "W2"/"L3"/"P1"-style,
   a run of consecutive hands with the same result (win, loss, or push). A
   different result starts a fresh streak; a surrender doesn't touch it.
@@ -595,9 +708,10 @@ adds a sound beyond the ordinary card-deal ones.
   because that would mean erasing data: to start over with a clean slate,
   launch with a different database file (`python3 -m blackjack --db
   ~/fresh.db`) and the old one stays exactly as it is.
-- **Net Return**: a running "Net Return: $X.XX" figure on the red status
-  bar, directly below Bankroll, tracking this round's cumulative result
-  across all three spots' main wagers, side bets, and insurance combined.
+- **Net Return**: a running "Net Return: -$X.XX" figure at the top left of
+  the felt, under the table's limits, tracking this round's cumulative result
+  across all your spots' main wagers, side bets, insurance, and dealer's
+  bets combined.
   It starts as the negative of everything wagered (a debit) the instant
   your wagers are dealt, and climbs back toward — and past — zero as
   results settle in, same as the stats panel: nothing updates ahead of an
@@ -626,13 +740,36 @@ adds a sound beyond the ordinary card-deal ones.
   every shoe and every hand (`dealer_name` — see **Data storage**): the
   floor's **Data** menu shows it as **P/L by Dealer**, and as who dealt each
   session in its detail.
+- **The dealer's bet** — a tip, played the way it often is on a real
+  table: a bet for the dealer riding on your hand. The little gold spot over
+  each wager says *Dealer* until there's one on it; click it (or press UP
+  from the wager) and type an amount — from $1 up to that spot's own bet,
+  in chips. It comes out of your Session Balance with the hand's bet when
+  the round's dealt, and it's for that round only: the spot is clear again
+  for the next. It rides on the hand, and keeps up with it: **split**, the
+  new hand gets a dealer's bet of the same size, and **doubled**, the
+  hand's dealer's bet doubles too — each only if your Session Balance
+  covers it on top of the split or double; if it doesn't, the split or
+  double still goes ahead (if you can cover that), just without the extra
+  tip. Each hand's tip goes the way of the hand: if the hand wins, the tip
+  wins at the hand's odds (even money, 3:2 on a blackjack) and the dealer
+  takes the tip and its winnings; if it loses, the house keeps it; if it
+  pushes, it comes back to you. Lowering the spot's bet under it brings it
+  down too. Every tip is recorded with its hand and its dealer
+  (`dealer_bet`, `dealer_bet_pl`, `dealer_take` — see **Data storage**) and
+  counts in your P/L as **Dealer Tips** — what your tips cost you: a row of
+  its own in the Session Stats and (as **Total Dealer Tips**) the Lifetime
+  Stats, so Main Bet, Side Bet and Dealer Tips add up to the P/L; a
+  **Tips** column in the floor's Historical Session Data and P/L by Dealer;
+  and a line in each session's detail.
 
 **Shoe/session management**
 
 - `newshoe` and `newsession` (each with a RETURN confirmation) reshuffle
   the shoe, or reshuffle plus reset session stats. Neither one touches
-  your bankroll.
-- `bank reset` (RETURN confirms) resets just the bankroll to its default,
+  your bankroll; after `newsession` the chips you hold carry over as the new
+  session's buy-in.
+- `bank reset` (RETURN confirms) resets just the Total Bankroll to its default,
   independent of the shoe or any stats. The casino bank records it as a
   deposit or withdrawal of the difference.
 - `newsession` ends the current session in the history log and starts a new
@@ -700,15 +837,18 @@ adds a sound beyond the ordinary card-deal ones.
   discarded before the next hand starts, so a stray extra RETURN press
   can't accidentally fire an action on the next deal.
 
-**Full-screen reference screens**
+**Reference windows**
 
 `help`/`?` for the command list, `gamerules` for the active table rules
 (including any side bet currently deck-locked), `stats` for the full
 lifetime/session numbers (plus the history-database block), `backups` for
 saved backups, and `betspread` for the bet-spread reference tables — all
-one keypress away, no need to memorize anything up front. A screen taller
-than your terminal (`help` on a short window, say) is split into pages: any
-key shows the next one.
+one keypress away, no need to memorize anything up front. Each opens as a
+bordered window over the table, sized to what's in it (up to the screen),
+with a little room inside the border. ↑/↓, PgUp/PgDn, Home/End and the
+scroll wheel scroll one that's taller than the screen (▲/▼ mark more above
+or below); on `stats`, ←/→ turn between games' pages. Clicks and other keys
+leave it open: **Esc** is the only way out.
 
 ### Requirements
 
@@ -717,9 +857,9 @@ key shows the next one.
   and macOS; on Windows you'll need to `pip install windows-curses` first
 - The standard library `sqlite3` module (ships with Python) for the history
   database
-- A terminal that supports full-screen/maximize (the game sends a maximize
-  escape sequence on launch) and is at least **187x50** — it will refuse to
-  draw the table and show a "too small" message below that size
+- A full-screen terminal window (see **Full screen, on black** above) at least
+  **187x52** — below that size it shows "The table doesn't fit in this
+  window." with the size it needs, instead of the table
 
 No third-party packages are required to run the game itself.
 
@@ -744,7 +884,8 @@ python3 -m blackjack
 from any folder with the `blackjack` shell alias (see **Shell aliases**), or
 pick it from the casino floor (`python3 -m casino`, or `casino`; see **The
 Casino Floor**). `exit` takes you to the floor, however you started; `quit`
-closes everything. The game maximizes your terminal window on launch. Your
+closes everything. The game goes full screen on launch, then asks for your
+buy-in (see **The Bank**). Your
 wagers and table rules are saved to `~/.cs-blackjack_state.json` and reloaded
 automatically the next time you launch; your bankroll is the casino bank's
 (see **The Bank**). (Your data keeps the game's earlier
@@ -779,7 +920,13 @@ any time by launching without `--db`.
   its full 3:2 blackjack payout ($37.50) instead of losing the odd fifty
   cents to a whole-dollar-only bankroll.
 - **In a hand**: `SPACE` Hit, `RETURN` Stand, `D` Double, `P` Split, `X`
-  Surrender.
+  Surrender — or click the buttons under the hand being played: **Hit
+  (Space)** and **Stand (Return)** on top, the smaller **Double (D)**,
+  **Split (P)** and **Surrender (X)** under them. A move that isn't allowed
+  right now shows grayed out and does nothing. The prelim questions get
+  buttons too (Insurance / Even Money and No, Surrender and Continue, Double
+  and No). Buttons only show while a hand is being played; once it's over,
+  the spot's result banners take that space back.
 - **Prelim prompts** (shown with their own key hints on screen): early
   surrender (`X` surrender, `RETURN` continue), insurance/even money
   (`SPACE` yes, `RETURN` no), and — with `double blackjack on` — the
@@ -814,20 +961,33 @@ any time by launching without `--db`.
 
 | Command | Effect |
 |---|---|
-| `bank N` | Set bankroll to N |
-| `bank add N` | Add N to bankroll |
-| `bank reset` | Reset bankroll to its default (RETURN confirms) |
+| `bank N` | Set the Total Bankroll to N |
+| `bank add N` | Add N to the Total Bankroll |
+| `bank reset` | Reset the Total Bankroll to its default (RETURN confirms) |
 | `bank default N` | Set the bankroll `bank reset` resets to |
 
-The bankroll is the casino bank's, shared by every game: `bank N`, `bank add
-N` and `bank reset` are recorded there as deposits or withdrawals (see **The
-Bank**). `bank default` is a blackjack setting.
+The Total Bankroll is the casino bank's, shared by every game: `bank N`,
+`bank add N` and `bank reset` are recorded there as deposits or withdrawals
+(see **The Bank**), and leave the chips on the table as they are.
+`bank default` is a blackjack setting.
 
-**Table setup**
+**Chips**
 
 | Command | Effect |
 |---|---|
-| `hands 1-3` | Simultaneous hands to play (single deck: 1–2); changeable any time between rounds, and cuts a new shoe first if the current one is too short for that many hands |
+| `buyin N` | Buy N dollars of chips (in $5 steps), the biggest chips that make it, from the Total Bankroll |
+| `buyin green8 red20 black2` | Buy exactly those chips (`8green`, `greenx8`, `greens8`, and `maroon` for the plaque work too) |
+| `colorup black5 purple` | Trade five blacks for a purple (up only; the Session Balance doesn't change) |
+
+**Spots**
+
+There's no command for how many hands to play: a bet on a spot takes it.
+Arrow keys (or a click) move around the betting grid, digits set the
+highlighted cell, and RETURN confirms it (or deals, when nothing's pending
+— or click **Deal**). Start on any open spot; for more hands, bet on the
+open spot beside one you're playing, up to 3 side by side (2 on a single
+deck). A bet of 0 gives a spot, and its side bets, up again, from either
+end of yours. Side bets need a bet on their spot.
 
 **Side bets**
 
@@ -963,12 +1123,12 @@ CSBJ_FULL=1 python3 -m unittest discover -s tests   # also the mutation check an
 | `check_history_reshuffle.py` | How the log records a round that ran the shoe dry (start shoe, the `reshuffled_mid_round` flag, the exact cards of both shoes), the dealer of every shoe and hand (one let go mid-shoe included), and upgrades of older database versions (the dealers filled in where the saved rules show them; an upgrade that fails part-way leaving the database as it was) |
 | `check_stats_and_import.py` | Every lifetime and session figure comes from the database; the one-time import of an older game's stats (including negative figures); `newsession`, `bank reset`, and `--db` |
 | `check_launchers.py` | The shell aliases: the launchers from another folder (a same-named module there isn't picked up instead), and the installer (added once, updated in place, backed up, written through a symlink, the rest of the file untouched, the aliases working in zsh) |
-| `check_table.py` | The table's look apart from the screen: the rules on the felt follow the rules in play (a change waits for the next shoe), the red bar's limits (as one range, bet by bet, shortened when tight), chip colors by wager, the shoe/tray gauge (the cut card coming up toward the front), the shoe count the card backs alternate on, the dealer rotation (every session and six shoes, none twice in three, carried across sessions), `hire`/`fire`, and the peek's size |
-| `check_casino.py` | The casino bank (the balance rule, two programs sharing it, a failed write, a corrupt file), blackjack's old bankroll moving in exactly once and never being lost, blackjack's bank commands and results landing in the right column, the floor's layout, menus (Bank flowing into Data), focus, clicks, and bank options, the marquee (a light every third outer cell at every window size, alternating with no seam, moving clockwise), the line chart, and blackjack's records read back exactly and read-only (each session's dealers, and P/L by Dealer adding up to the sessions) |
+| `check_table.py` | The table's look apart from the screen: the rules on the felt follow the rules in play (a change waits for the next shoe), the limits line (as one range, bet by bet, shortened when tight, on two lines when tighter still), the dealer's bet (its limits, cleared after each round, matched on a split and a double when the Session Balance covers it, what a win, a blackjack, a push and a loss do with it, recorded with each hand, and the Dealer Tips stats), chip colors by wager, the shoe/tray gauge (the cut card coming up toward the front), the shoe count the card backs alternate on, the dealer rotation (every session and six shoes, none twice in three, carried across sessions), `hire`/`fire`, and the peek's size |
+| `check_casino.py` | The casino bank (the balance rule, two programs sharing it, a failed write, a corrupt file), chips (a buy-in's seat, wins and losses settling against the Session Balance only, `buyin`/`colorup`, cash-out on leaving, a dead game's seat cashed in, the buy-in window's rules), the session log's game/buy-in/cash-out and W-L-P-X, blackjack's old bankroll moving in exactly once and never being lost, blackjack's bank commands and results landing in the right column, the floor's layout, menus (Bank flowing into Data), focus, clicks, and bank options, the marquee (a light every third outer cell at every window size, alternating with no seam, moving clockwise), the line chart, and blackjack's records read back exactly and read-only (each session's dealers, and P/L by Dealer adding up to the sessions) |
 | `check_data_safety.py` | `export`, `backup`, `restore` (and rejecting bad backups), crash recovery, corrupt or newer files, atomic saves, and playing on with no database |
 | `check_locked_db.py` | Another program holding the database: nothing is dropped or mis-attributed, and it all lands, in order, once the lock lifts |
 | `check_audit.py` | Thousands of random rounds with the log attached, checked against ground truth: bankroll conservation, the casino bank getting exactly the table's P/L, the exact cards dealt, every stat against an independent implementation, the running counts |
-| `check_ui.py` | The real screen in a pseudo-terminal: the table's gold rail and dividers, the header bars, felt and its `▓` margins, crease, the dealer's peek, name and total, rules line, the main wager's rectangle and `▼`, the NEW DEALER flash, shaded betting spots and chips, shoe and tray, the brighter felt under the spot being played, and cards (white faces squared off half a cell in, the shadow round them and between fanned cards, the back alternating blue/red by shoe), the idle Power Poker spot's muted magenta, the deck rules and their messages, a mid-hand reshuffle on screen, what's saved on quit / `SIGTERM` / `SIGHUP`, the casino floor by keyboard and mouse (its colors and margins, the marquee lit and chasing clockwise, blackjack launched from it, the bank options, all three Data windows), both games started from another folder through the aliases' launchers, and the smallest window the table fits in (the size it asks for, exactly). Needs `pip install pyte`; skipped without it |
+| `check_ui.py` | The real screen in a pseudo-terminal: the buy-in window (and Cancel), the balances and chip chart top right, the limits and Net Return top left, the counts under the tray, the title in the bottom rail, the dealer's chip rack, the move buttons in two rows (a click on Stand) and the light-blue banner to deal (a click on it), the Game Rules window (bordered, sized to fit, only Esc closes it), the table's gold rail and divider, felt and its `▓` margins, crease, the dealer's peek, name and total, rules line under the crease, the BADDIE'S logo on the felt (and the cards dealt over it), the dealer's bet spots, the main wager's rectangle and `▼`, the NEW DEALER flash, shaded betting spots and chips, shoe and tray, the brighter felt under the spot being played, and cards (white faces squared off half a cell in, the shadow round them and between fanned cards, the back alternating blue/red by shoe), the one-line side bets (the idle Power Poker spot's muted magenta), the centered stats, the deck rules and their messages, a mid-hand reshuffle on screen, what's saved on quit / `SIGTERM` / `SIGHUP`, the casino floor by keyboard and mouse (its colors and margins, the marquee lit and chasing clockwise, blackjack launched from it, the bank options, all three Data windows), both games started from another folder through the aliases' launchers, the smallest window the table fits in (the size it asks for, exactly), and a dealer's bet played through (UP from the wager, the round's results stacked once it's over, the hand's row in the history). Needs `pip install pyte`; skipped without it |
 | `tools/mutation_check.py` | Injects known bugs and confirms the checks above fail for each — a check that can't fail proves nothing |
 | `tools/consumption.py`, `tools/montecarlo.py`, `tools/adversary.py` | The measurements behind the minimum-cards floors: cards used per round, crash / failsafe rates per configuration over millions of rounds, and a search over every legal line of play (run them directly; `--help`-style usage is in each file's docstring) |
 
@@ -982,7 +1142,7 @@ game state, and the history log.
 
 | Where | What |
 |---|---|
-| `~/.baddies-casino/bank.json` | The casino bank: your bankroll, shared by every game, with what each game has won and every deposit and withdrawal (see **The Bank**). Written the moment anything changes. |
+| `~/.baddies-casino/bank.json` | The casino bank: your bankroll, shared by every game, with what each game has won, every deposit, withdrawal, buy-in and cash-out, and a seat for each game being played right now (see **The Bank**). Written the moment anything changes. |
 | `~/.cs-blackjack_state.json` | Blackjack's *live* game state: table rules, side-bet payouts, and wagers. Written after every round and on quit. |
 | `~/.cs-blackjack/blackjack.db` | The *history log*: a SQLite database with every hand, session, and shoe ever played, and the source of every stat the game displays. Append-only — nothing in the game erases it. |
 | `~/.cs-blackjack/exports/` | Files written by `export`. |
@@ -1061,12 +1221,14 @@ launches. The row is updated after every round, so it's always current.
 | Columns | Meaning |
 |---|---|
 | `session_id`, `started_at`, `ended_at`, `end_reason` | `end_reason`: `quit`, `newsession`, `restore`, or `abandoned` (databases from older versions of the game may also contain `hardreset`); `ended_at` is `NULL` while running |
-| `starting_bankroll`, `ending_bankroll`, `peak_bankroll`, `lowest_bankroll` | Bankroll as observed at round boundaries |
+| `game` | The game played: `Classic Blackjack` (every session from before schema v6 is too) |
+| `buy_in`, `cash_out` | What the session bought in (its opening buy-in plus any `buyin` at the table, or the chips carried over by `newsession`) and what it cashed out. `NULL` for sessions from before chips (schema v6) |
+| `starting_bankroll`, `ending_bankroll`, `peak_bankroll`, `lowest_bankroll` | The Session Balance (before chips: the bankroll) as observed at round boundaries |
 | `max_drawdown` | Largest peak-to-trough fall in cumulative session P/L (a `bank add` can't distort it). The `stats` screen's Max Drawdown is a different figure, computed from the `hands` rows: the lowest the running P/L has been |
 | `rounds_played`, `hands_played`, `hands_won`, `hands_lost`, `hands_pushed`, `hands_surrendered` | Tallies (a round cut off by quitting isn't counted as played) |
 | `doubles`, `splits`, `aces_split`, `tens_split`, `player_blackjacks`, `dealer_blackjacks`, `dealer_21s`, `dealer_busts` | Same definitions as the in-game Session Stats (`dealer_21s` was `dealer_pulled_21s`, non-blackjack 21s only, before schema v4) |
 | `shoes_played` | `REAL`, in quarter shoes: each of the session's shoes counts by how far it was played toward its cut card (a whole 1.0 once it reached it), totalled and rounded down to the quarter. Before schema v4 it was a whole number of shoes cut, starting at 1 |
-| `main_wagered`, `main_pl`, `sidebet_pl`, `net_pl` | Summed from the session's own `hands` rows (`sidebet_pl` includes insurance) |
+| `main_wagered`, `main_pl`, `sidebet_pl`, `dealer_bet_pl`, `net_pl` | Summed from the session's own `hands` rows (`sidebet_pl` includes insurance; `dealer_bet_pl`, since schema v7, is the Dealer Tips — what the dealer's bets cost; `net_pl` is all three) |
 | `longest_win_streak`, `longest_loss_streak`, `longest_push_streak` | Consecutive hands with the same result; a different result ends the streak, a surrender neither extends nor ends it (recomputed this way for every session when the database was upgraded to schema v4) |
 
 **`shoes`** — one row per unique shuffle.
@@ -1107,7 +1269,7 @@ columns repeat on every hand of a round).
 |---|---|
 | `hand_id`, `round_id`, `session_id`, `shoe_id`, `played_at` | Keys and time; `hand_id` order is settlement order. `shoe_id` is the shoe the round **started** on |
 | `reshuffled_mid_round` | `1` on every hand of a round during which the shoe ran out and the discards were reshuffled, else `0`. Such a round straddles two shoes: `shoe_id` and the `running_count_before` / `true_count_before` / `cards_dealt_before` columns describe the shoe it started on, while the cards drawn after the reshuffle came from the next shoe row (`cut_reason` `mid_round`). For strict count-versus-bet analysis, leave these rounds out (`WHERE reshuffled_mid_round = 0`) |
-| `spot_number`, `hand_number` | The on-screen "Hand #" (1–3), and the hand's position within its spot after splits |
+| `spot_number`, `hand_number` | The spot, 1–4 from first base (the dealer's left) since v1.1.3 — before that, the on-screen "Hand #" (1–3) — and the hand's position within its spot after splits |
 | `initial_bet`, `final_bet` | Wager before and after any double |
 | `hand_type`, `initial_total` | From the first two cards: `blackjack`, `pair` (anything splittable, so two different ten-value cards count), `soft`, or `hard`; and their total |
 | `player_cards`, `player_total`, `player_soft`, `player_bust`, `player_blackjack` | The final hand |
@@ -1117,7 +1279,8 @@ columns repeat on every hand of a round).
 | `outcome` | `win`, `loss`, `push`, `surrender`, or `abandoned` (a hand still unsettled when the game was quit; its wager is forfeited, as it is in your saved bankroll) |
 | `payout`, `main_pl` | Total returned for the hand, and `payout − final_bet` |
 | `insurance_*`, `power_poker_*`, `star21_*`, `dealer_buster_*` | `_wager`, `_pl`, and (for the three side bets) `_category` — which payout category the cards made, recorded whether or not you wagered on it, which is what you want for judging a payout |
-| `sidebet_pl`, `total_pl` | All side bets + insurance; and `main_pl + sidebet_pl` |
+| `dealer_bet`, `dealer_bet_pl`, `dealer_take` | The dealer's bet on the hand (see **Dealers**; a split hand's own, a double's doubled): what was bet, what it cost you (`−dealer_bet`, or `0` when the hand pushed and it came back), and what the dealer took (the bet and its winnings, when the hand won). `0` for hands from before schema v7 |
+| `sidebet_pl`, `total_pl` | All side bets + insurance; and `main_pl + sidebet_pl + dealer_bet_pl` |
 | `running_count_before`, `true_count_before`, `cards_dealt_before` | The Hi-Lo count and shoe depth the round started at — i.e. what your bet was sized against |
 | `bankroll_before`, `bankroll_after` | Bankroll around the whole round |
 

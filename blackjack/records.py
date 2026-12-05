@@ -35,7 +35,11 @@ def _connect(db_path: Optional[Path]) -> Optional[sqlite3.Connection]:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as exc:
         raise RecordsError(f"Blackjack's history couldn't be read ({exc}).")
-    if version != history.SCHEMA_VERSION:
+    # v5 and v6 read too (they only lack the game and the buy-ins, which read
+    # as Classic Blackjack and none, and the dealer's bets, which read as
+    # none) -- the floor is often opened before the game has had a chance to
+    # bring the database up to date.
+    if not READABLE_SINCE <= version <= history.SCHEMA_VERSION:
         conn.close()
         if version > history.SCHEMA_VERSION:
             raise RecordsError("Blackjack's history was written by a newer version of the game.")
@@ -44,6 +48,14 @@ def _connect(db_path: Optional[Path]) -> Optional[sqlite3.Connection]:
     return conn
 
 
+READABLE_SINCE = 5  # the oldest schema version this reader understands
+
+
+def _dealer_bet_pl(conn: sqlite3.Connection) -> str:
+    """The SQL for a hands row's dealer's-bet P/L: the column, or 0 in a
+    database from before there were dealer's bets (v5, v6)."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(hands)")}
+    return "dealer_bet_pl" if "dealer_bet_pl" in columns else "0"
 DEALT_BY_WIDTH = 36  # names per line in the session detail before it wraps
 
 
@@ -107,7 +119,12 @@ def sessions(db_path: Optional[Path] = None) -> List[SessionRecord]:
                     wagered=r["main_wagered"],
                     main_pl=r["main_pl"],
                     side_pl=r["sidebet_pl"],
+                    dealer_bet_pl=r["dealer_bet_pl"] if "dealer_bet_pl" in r.keys() else 0.0,
                     details=_details(conn, r),
+                    surrendered=r["hands_surrendered"],
+                    game=r["game"] if "game" in r.keys() else history.GAME_NAME,
+                    buy_in=r["buy_in"] if "buy_in" in r.keys() else None,
+                    cash_out=r["cash_out"] if "cash_out" in r.keys() else None,
                 )
                 for r in rows
             ]
@@ -126,10 +143,11 @@ def dealers(db_path: Optional[Path] = None) -> DealerTable:
     with closing(conn):
         try:
             rows = conn.execute(
-                """SELECT dealer_name, COUNT(DISTINCT session_id),
+                f"""SELECT dealer_name, COUNT(DISTINCT session_id),
                           COUNT(DISTINCT round_id) - COUNT(DISTINCT CASE WHEN outcome = 'abandoned' THEN round_id END),
                           SUM(outcome <> 'abandoned'), SUM(outcome = 'win'), SUM(outcome = 'loss'), SUM(outcome = 'push'),
-                          SUM(final_bet), SUM(main_pl), SUM(sidebet_pl)
+                          SUM(final_bet), SUM(main_pl), SUM(sidebet_pl), SUM(outcome = 'surrender'),
+                          SUM({_dealer_bet_pl(conn)})
                    FROM hands WHERE dealer_name IS NOT NULL GROUP BY dealer_name"""
             ).fetchall()
             unrecorded_hands, unrecorded_pl = conn.execute(
@@ -137,8 +155,9 @@ def dealers(db_path: Optional[Path] = None) -> DealerTable:
             ).fetchone()
         except sqlite3.Error as exc:
             raise RecordsError(f"Blackjack's history couldn't be read ({exc}).")
-    records = [DealerRecord(name, *(int(v) for v in counts), float(wagered), float(main), float(side))
-               for name, *counts, wagered, main, side in (tuple(r) for r in rows)]
+    records = [DealerRecord(name, *(int(v) for v in counts), float(wagered), float(main), float(side), int(surrendered),
+                            float(tips))
+               for name, *counts, wagered, main, side, surrendered, tips in (tuple(r) for r in rows)]
     records.sort(key=lambda d: (-round(d.total_pl, 2), d.name.casefold()))
     return DealerTable(records, int(unrecorded_hands), float(unrecorded_pl))
 
@@ -160,7 +179,7 @@ def pl_history(db_path: Optional[Path] = None) -> PLHistory:
                 points.append((played_at, running))
             unrecorded = conn.execute(
                 "SELECT COALESCE(SUM(stat_value), 0) FROM imported_stats"
-                " WHERE stat_key IN ('lifetime_main_pl', 'lifetime_sidebet_pl')"
+                " WHERE stat_key IN ('lifetime_main_pl', 'lifetime_sidebet_pl', 'lifetime_dealer_bet_pl')"
             ).fetchone()[0]
         except sqlite3.Error as exc:
             raise RecordsError(f"Blackjack's history couldn't be read ({exc}).")

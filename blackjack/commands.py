@@ -17,6 +17,7 @@ from .rules import (
     min_cards_to_deal,
 )
 from .sidebets import format_odds, side_bet_allowed
+from casino import chips as chips_m
 
 if TYPE_CHECKING:  # pragma: no cover
     from .engine import GameSession
@@ -34,7 +35,7 @@ HELP_LINES = [
     "  bj32  /  bj65                  Blackjack pays 3:2 or 6:5 (next shuffle)",
     "  surr late/early/off            Surrender mode",
     "  h17  /  s17                    Dealer hits / stands on soft 17 (next shuffle)",
-    "  decks N                        Number of decks, 1-12 (next shuffle); a single deck allows 2 hands max",
+    "  decks N                        Number of decks, 1-12 (next shuffle); a single deck allows 2 spots max",
     "  deckpen 0.NN                   Deck penetration before reshuffle (next shuffle; 2 decks max 0.80; a shoe is also cut when too few cards are left)",
     "  deckpen rand                   Random penetration (0.65-0.80) re-rolled on every new shoe",
     "  splitmax N                     Max hands from splitting non-ace pairs (single deck: 2, one split per hand)",
@@ -43,14 +44,18 @@ HELP_LINES = [
     "  double blackjack on/off        Offer a double instead of an automatic 3:2 payout on a natural",
     "  hilo on/off                    Show/hide the running and true count (still counted either way)",
     "",
-    "BANKROLL",
-    "  bank N                         Set bankroll to N",
-    "  bank add N                     Add N to bankroll",
-    "  bank reset                     Reset bankroll to its default (RETURN confirms)",
-    "  bank default N                 Set the bankroll 'bank reset' resets to",
+    "CHIPS  (blue $1 · pink $2.50 · red $5 · green $25 · black $100 · purple $500 · yellow $1,000 · orange $5,000 · plaque $25,000)",
+    "  buyin N                        Buy N more in chips from your Total Bankroll ($5 steps; the biggest chips that make it)",
+    "  buyin green8 red20 black2      Buy exactly those chips (that one's $500)",
+    "  colorup black5 purple          Trade smaller chips for bigger ones -- your Session Balance doesn't change",
+    "  Bets are made of your chips; the dealer makes change from a bigger chip when a bet needs it.",
+    "  Leaving the table ('exit', 'quit', or closing the window) cashes your chips back into the Total Bankroll.",
     "",
-    "TABLE SETUP",
-    "  hands 1-3                      Simultaneous hands (single deck: 1-2, changeable any time)",
+    "BANKROLL  (your Total Bankroll -- the money that isn't on the table)",
+    "  bank N                         Set the Total Bankroll to N",
+    "  bank add N                     Add N to the Total Bankroll",
+    "  bank reset                     Reset the Total Bankroll to its default (RETURN confirms)",
+    "  bank default N                 Set the amount 'bank reset' resets to",
     "",
     "SIDE BETS",
     "  powerpoker on/off [minbet N] [maxbet N]   Requires 3+ decks in the shoe",
@@ -62,9 +67,13 @@ HELP_LINES = [
     "",
     "SHOE / SESSION",
     "  newshoe                        Reshuffle a fresh shoe (RETURN confirms)",
-    "  newsession                     Reset shoe + session stats, bankroll untouched (RETURN confirms)",
+    "  newsession                     Reset shoe + session stats; your chips carry over as its buy-in (RETURN confirms)",
     "",
     "DEALERS  (a new one every session and every 6 shoes; none deals twice in 3 rotations)",
+    "  The little gold spot over each wager is the dealer's bet -- a tip for one round ($1 up to the spot's bet;",
+    "  click it, or UP from the wager). A split or double matches it if your chips cover that too. It goes the way",
+    "  of its hand: a win pays it at the hand's odds and the dealer takes it all, a loss leaves it with the house,",
+    "  a push hands it back. It shows as Dealer Tips in the stats.",
     "  dealers                        The roster: who's dealing, who's sitting out",
     "  hire NAME                      Add a dealer to the rotation",
     "  fire NAME                      Let a dealer go (at least 3 stay; the one dealing goes between rounds)",
@@ -80,18 +89,19 @@ HELP_LINES = [
     "  betspread                      Show the $10/$25/$100 bet spread reference tables",
     "  (side bet payout odds are shown live in the stats bar below the table)",
     "",
-    "WAGERS",
-    "  Arrow keys (or a mouse click) move around the betting grid; type",
-    "  digits to set an amount for the highlighted cell; RETURN confirms",
-    "  it (or deals, if nothing is pending).",
+    "SPOTS & WAGERS  (four spots; the dealer deals from first base -- the right -- to the left)",
+    "  Arrow keys (or a mouse click) move around the betting grid; type digits to set an amount for the",
+    "  highlighted cell; RETURN confirms it (or deals, if nothing is pending -- or click Deal).",
+    "  A bet takes its spot: any open spot to start, then up to 3 side by side (2 on a single deck) for more hands.",
+    "  A bet of 0 gives a spot (and its side bets) up again, from either end. Side bets need a bet on their spot.",
     "",
-    "IN-ROUND KEYS",
+    "IN-ROUND KEYS  (or click the buttons under the hand being played)",
     "  SPACE Hit   RETURN Stand   D Double   P Split   X Surrender",
     "  Insurance / Even Money:  SPACE Yes   RETURN No",
     "  Early Surrender:  X Surrender   RETURN Continue",
     "",
     "MISC",
-    "  help | ?                       Show this screen",
+    "  help | ?                       Show this screen (↑↓ PgUp PgDn or the mouse wheel scroll; Esc closes)",
     "  gamerules                      Show the full table-rules screen",
     "  stats                          Show the lifetime/session stats screen",
     "  exit                           Save and go back to the casino floor",
@@ -101,6 +111,51 @@ HELP_LINES = [
 HELP_TEXT = "  |  ".join(line.strip() for line in HELP_LINES if line.strip())
 
 _SIDEBET_LABELS = {"power_poker": "Power Poker", "star21": "Star 21", "dealer_buster": "Dealer Buster"}
+BUY_IN_STEP = 5.0
+
+
+def _buy_in(rest: List[str], session: "GameSession") -> str:
+    """'buyin 10000' (the biggest chips that make it) or 'buyin green8
+    red20 black2' (exactly those): chips from the Total Bankroll -- the ATM
+    at the table."""
+    from .engine import GAME_NAME
+
+    if session.rack is None:
+        raise CommandError("This table isn't playing with chips.")
+    if not rest:
+        raise CommandError("buyin N (e.g. buyin 500), or the chips you want (e.g. buyin green8 red20 black2)")
+    amount = chips_m.parse_amount(rest[0]) if len(rest) == 1 else None
+    try:
+        if amount is not None:
+            if amount <= 0:
+                raise CommandError("A buy-in has to be more than $0.")
+            stack, _left = chips_m.high_stack(amount)
+        else:
+            stack = chips_m.parse_tokens(rest)
+    except chips_m.ChipError as exc:
+        raise CommandError(str(exc))
+    worth = chips_m.value(stack)
+    if amount is not None and abs(worth - amount) > 1e-9 or abs(worth / BUY_IN_STEP - round(worth / BUY_IN_STEP)) > 1e-9:
+        raise CommandError(f"Buy-ins go in ${BUY_IN_STEP:,.0f} steps -- {chips_m.money(amount if amount is not None else worth)} isn't one.")
+    err = session.buy_in(stack, f"{GAME_NAME}: buyin")
+    if err:
+        raise CommandError(err)
+    return (f"Bought {chips_m.describe(stack)} ({chips_m.money(worth)}).  Session Balance {chips_m.money(session.bankroll)}"
+            f"  ·  Total Bankroll {chips_m.money(session.total_bankroll)}")
+
+
+def _color_up(rest: List[str], session: "GameSession") -> str:
+    """'colorup black5 purple': smaller chips for a bigger one."""
+    if session.rack is None:
+        raise CommandError("This table isn't playing with chips.")
+    if len(rest) < 2:
+        raise CommandError("colorup <chips> <bigger chip>, e.g. colorup black5 purple, or colorup red10 green2")
+    try:
+        give = chips_m.parse_tokens(rest[:-1])
+        target, count = chips_m.parse_token(rest[-1])
+        return session.color_up(give, target, count)
+    except chips_m.ChipError as exc:
+        raise CommandError(str(exc))
 
 
 def handle_command(raw: str, session: "GameSession", round_in_progress: bool = False, round_open: bool = False) -> str:
@@ -264,7 +319,7 @@ def _dispatch(
         note = ""
         if n == 1:
             note = (
-                f" (single-deck limits: at most {SINGLE_DECK_MAX_HANDS} hands, one split per hand, and the shoe is "
+                f" (single-deck limits: at most {SINGLE_DECK_MAX_HANDS} spots at once, one split per hand, and the shoe is "
                 f"cut once fewer than {SINGLE_DECK_MIN_CARDS} cards would be left)"
             )
         elif n == 2:
@@ -334,10 +389,19 @@ def _dispatch(
         rules.table_min = amt
         return f"Table min wager set to ${amt:,.2f}"
 
+    if head == "buyin":
+        return _buy_in(rest, session)
+
+    if head == "colorup":
+        return _color_up(rest, session)
+
     if head == "bank":
+        chips = session.rack is not None
         if rest and rest[0] == "add":
             amt = _parse_float(_require(rest, 1, "bank add N"), "bank add")
             session.deposit(amt, "Blackjack: bank add")
+            if chips:
+                return f"Total Bankroll +${amt:,.2f} -> ${session.total_bankroll:,.2f}"
             return f"Bankroll +${amt:,.2f} -> ${session.bankroll:,.2f}"
         if rest and rest[0] == "default":
             amt = _parse_float(_require(rest, 1, "bank default N"), "bank default")
@@ -347,26 +411,18 @@ def _dispatch(
             return f"Default starting bankroll set to ${amt:,.2f} (applies on 'bank reset')"
         if rest and rest[0] == "reset":
             session.pending_confirmation = "bank_reset"
-            return "Press RETURN to reset your bankroll to its default (any other key cancels)."
+            what = "Total Bankroll" if chips else "bankroll"
+            return f"Press RETURN to reset your {what} to its default (any other key cancels)."
         amt = _parse_float(_require(rest, 0, "bank N"), "bank")
         if amt < 0:
             raise CommandError("bankroll cannot be negative")
         session.set_bankroll(amt, f"Blackjack: bank {amt:g}")
-        return f"Bankroll set to ${amt:,.2f}"
+        return f"Total Bankroll set to ${amt:,.2f}" if chips else f"Bankroll set to ${amt:,.2f}"
 
     if head == "hands":
-        n = _parse_int(_require(rest, 0, "hands 1-3"), "hands")
-        if not (1 <= n <= 3):
-            raise CommandError("hands must be 1, 2, or 3")
-        err = session.try_set_num_hands(n)
-        if err:
-            raise CommandError(err)
-        note = ""
-        if not round_open and session.ensure_shoe_ready():
-            # More hands need more cards: if the shoe has fewer than that left,
-            # reshuffle now, before any wager is sized against its count.
-            note = f" -- new shoe shuffled in (the old one was too short for {n} hand(s))"
-        return f"Playing {n} hand(s) per round{note}"
+        # Gone in v1.1.3: a bet on a spot is what plays it.
+        raise CommandError("There's no 'hands' command any more: put a bet on each spot you want to play "
+                           "(up to 3, side by side).")
 
     if head in ("powerpoker", "star21", "buster"):
         if rest and rest[0] not in ("on", "off"):

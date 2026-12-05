@@ -35,6 +35,12 @@ Conventions:
     0/NULL on its other hands; summing a column over hands therefore never
     double-counts. Dealer-level facts (dealer_cards, ...) repeat on every
     hand of the round.
+  * hands.spot_number is which betting spot the hand was dealt on. From
+    v1.1.3 it's 1-4 counted from first base -- the dealer's left, the
+    screen's right -- the order the dealer deals in (see engine.NUM_SPOTS);
+    before that it was 1-3, the on-screen "Hand #" (1 the middle, 2 the
+    left, 3 the right). Its column comment below still says the old way:
+    the schema's statements are never edited once released.
   * Column names avoid MySQL reserved words, and types are plain, so the
     tables carry over to other SQL databases with little change.
 
@@ -62,6 +68,8 @@ from .cards import cards_to_string
 from .hand import Hand
 from .stats import Stats
 
+GAME_NAME = "Classic Blackjack"  # sessions.game for every session this game logs
+
 if TYPE_CHECKING:  # pragma: no cover
     from .engine import GameSession, Round
 
@@ -84,7 +92,7 @@ _LIFETIME_COUNTS = (
 )
 _LIFETIME_MONEY = (
     "lifetime_main_wagered", "lifetime_main_pl", "lifetime_sidebet_pl", "lifetime_power_poker_pl", "lifetime_star21_pl",
-    "lifetime_dealer_buster_pl",
+    "lifetime_dealer_buster_pl", "lifetime_dealer_bet_pl",
 )
 _OUTCOMES = {"player_win": "win", "dealer_win": "loss", "push": "push", "surrender": "surrender"}
 _STREAK_KINDS = {"win": "W", "loss": "L", "push": "P"}  # hands.outcome -> Stats.current_streak_kind
@@ -378,7 +386,34 @@ def _backfill_dealer_names(conn: sqlite3.Connection) -> None:
             conn.execute("UPDATE hands SET dealer_name = ? WHERE shoe_id = ?", (recent[-1], shoe_id))
 
 
-_MIGRATIONS = [_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4, _SCHEMA_V5]
+# v6: chips and session buy-ins (v1.1.3). sessions.game names the game played
+# -- every session logged before it was Classic Blackjack. buy_in is what the
+# session bought in for (the chips it sat down with, or carried over from the
+# session before a 'newsession', plus every 'buyin' during it) and cash_out
+# what its chips were worth at the end (or, for one that ended without
+# saying goodbye, as of its last hand); both are NULL for sessions played
+# before there were chips.
+_SCHEMA_V6 = """
+ALTER TABLE sessions ADD COLUMN game TEXT NOT NULL DEFAULT 'Classic Blackjack';
+ALTER TABLE sessions ADD COLUMN buy_in REAL;
+ALTER TABLE sessions ADD COLUMN cash_out REAL;
+"""
+
+# v7: the dealer's bet (v1.1.3) -- a tip the player bets for the dealer, on
+# each hand (see engine.Spot.dealer_bet), logged on the hand's row:
+# dealer_bet what was bet, dealer_bet_pl what it cost the player (all of it,
+# unless the hand pushed and it came back), and dealer_take what the dealer
+# took (the bet and its winnings, when the hand won). total_pl counts
+# dealer_bet_pl alongside main_pl and sidebet_pl, and sessions.net_pl the
+# session's dealer_bet_pl. Rows logged before read 0.
+_SCHEMA_V7 = """
+ALTER TABLE hands ADD COLUMN dealer_bet REAL NOT NULL DEFAULT 0;
+ALTER TABLE hands ADD COLUMN dealer_bet_pl REAL NOT NULL DEFAULT 0;
+ALTER TABLE hands ADD COLUMN dealer_take REAL NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN dealer_bet_pl REAL NOT NULL DEFAULT 0;
+"""
+
+_MIGRATIONS = [_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4, _SCHEMA_V5, _SCHEMA_V6, _SCHEMA_V7]
 # Python run inside a step's transaction, after its SQL: target version -> function.
 _MIGRATION_FOLLOW_UPS = {5: _backfill_dealer_names}
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -720,7 +755,8 @@ class HistoryDB:
                 """UPDATE sessions
                    SET ended_at = COALESCE((SELECT MAX(played_at) FROM hands h
                                             WHERE h.session_id = sessions.session_id), started_at),
-                       end_reason = 'abandoned'
+                       end_reason = 'abandoned',
+                       cash_out = CASE WHEN buy_in IS NOT NULL THEN ending_bankroll END
                    WHERE ended_at IS NULL"""
             )
             self.conn.execute(
@@ -750,6 +786,8 @@ class HistoryDB:
                 "sessions",
                 {
                     "started_at": _now(),
+                    "game": GAME_NAME,
+                    "buy_in": session.session_buy_in if session.rack is not None else None,
                     "starting_bankroll": session.bankroll,
                     "ending_bankroll": session.bankroll,
                     "peak_bankroll": session.bankroll,
@@ -757,6 +795,17 @@ class HistoryDB:
                 },
             )
         self._refresh_stats(session)
+
+    @_guarded()
+    def note_buy_in(self, session: "GameSession") -> None:
+        """A 'buyin' at the table: the session's buy-in grows by it now (and
+        its peak, if the chips are now worth more than they've been)."""
+        if self.session_id is None:
+            return
+        self._track.peak_bankroll = max(self._track.peak_bankroll, session.bankroll)
+        with self.conn:
+            self._update("sessions", "session_id", self.session_id,
+                         {"buy_in": session.session_buy_in, "peak_bankroll": self._track.peak_bankroll})
 
     def _session_fields(self, session: "GameSession", track: _Tracking) -> Dict[str, Any]:
         """The session row's current values, all computed from the session's
@@ -787,7 +836,8 @@ class HistoryDB:
             "main_wagered": m["main_wagered"],
             "main_pl": m["session_main_pl"],
             "sidebet_pl": m["session_sidebet_pl"],
-            "net_pl": m["session_main_pl"] + m["session_sidebet_pl"],
+            "dealer_bet_pl": m["session_dealer_bet_pl"],
+            "net_pl": m["session_main_pl"] + m["session_sidebet_pl"] + m["session_dealer_bet_pl"],
             "longest_win_streak": m["longest_win_streak"],
             "longest_loss_streak": m["longest_loss_streak"],
             "longest_push_streak": m["longest_push_streak"],
@@ -801,6 +851,8 @@ class HistoryDB:
             return False
         fields = self._session_fields(session, self._track)
         fields.update(ended_at=_now(), end_reason=reason)
+        if session.rack is not None:
+            fields.update(buy_in=session.session_buy_in, cash_out=session.bankroll)
         with self.conn:
             self._update("sessions", "session_id", self.session_id, fields)
         self.session_id = None
@@ -886,6 +938,16 @@ class HistoryDB:
             self._flush_failed = False
         return True
 
+    def close_unused(self) -> None:
+        """Close the database when no session was ever started (the player
+        cancelled the buy-in)."""
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except sqlite3.Error:
+                pass
+            self.conn = None
+
     @_guarded()
     def close(self, session: "GameSession", reason: str = "quit") -> None:
         # This is the last chance to write anything, so if the database is
@@ -940,12 +1002,12 @@ class HistoryDB:
         """One session's numbers, keyed by the Stats field they fill (plus
         main_wagered, which only the sessions table keeps)."""
         c = self.conn
-        hands, won, lost, pushed, surrendered, doubles, blackjacks, wagered, main_pl, side_pl = c.execute(
+        hands, won, lost, pushed, surrendered, doubles, blackjacks, wagered, main_pl, side_pl, dealer_pl = c.execute(
             """SELECT COALESCE(SUM(outcome <> 'abandoned'), 0), COALESCE(SUM(outcome = 'win'), 0),
                       COALESCE(SUM(outcome = 'loss'), 0), COALESCE(SUM(outcome = 'push'), 0),
                       COALESCE(SUM(outcome = 'surrender'), 0), COALESCE(SUM(doubled), 0),
                       COALESCE(SUM(player_blackjack), 0), COALESCE(SUM(final_bet), 0),
-                      COALESCE(SUM(main_pl), 0), COALESCE(SUM(sidebet_pl), 0)
+                      COALESCE(SUM(main_pl), 0), COALESCE(SUM(sidebet_pl), 0), COALESCE(SUM(dealer_bet_pl), 0)
                FROM hands WHERE session_id = ?""",
             (sid,),
         ).fetchone()
@@ -1003,6 +1065,7 @@ class HistoryDB:
             "main_wagered": wagered,
             "session_main_pl": main_pl,
             "session_sidebet_pl": side_pl,
+            "session_dealer_bet_pl": dealer_pl,
         }
 
     def _shoes_played(self, sid: int) -> float:
@@ -1036,13 +1099,13 @@ class HistoryDB:
         """The lifetime aggregates over the hands rows matching `where` (all of
         them when empty)."""
         c = self.conn
-        hands, won, lost, pushed, surrendered, wagered, main_pl, side_pl, pp_pl, s21_pl, buster_pl = c.execute(
+        hands, won, lost, pushed, surrendered, wagered, main_pl, side_pl, pp_pl, s21_pl, buster_pl, dealer_pl = c.execute(
             f"""SELECT COALESCE(SUM(outcome <> 'abandoned'), 0), COALESCE(SUM(outcome = 'win'), 0),
                        COALESCE(SUM(outcome = 'loss'), 0), COALESCE(SUM(outcome = 'push'), 0),
                        COALESCE(SUM(outcome = 'surrender'), 0), COALESCE(SUM(final_bet), 0),
                        COALESCE(SUM(main_pl), 0), COALESCE(SUM(sidebet_pl), 0),
                        COALESCE(SUM(power_poker_pl), 0), COALESCE(SUM(star21_pl), 0),
-                       COALESCE(SUM(dealer_buster_pl), 0)
+                       COALESCE(SUM(dealer_buster_pl), 0), COALESCE(SUM(dealer_bet_pl), 0)
                 FROM hands {where}""",
             params,
         ).fetchone()
@@ -1102,6 +1165,7 @@ class HistoryDB:
             "lifetime_power_poker_pl": pp_pl,
             "lifetime_star21_pl": s21_pl,
             "lifetime_dealer_buster_pl": buster_pl,
+            "lifetime_dealer_bet_pl": dealer_pl,
             "sidebet_occurrences": occurrences,
             "sidebet_wins": wins,
             "sidebet_hands": {"power_poker": spots, "star21": spots, "dealer_buster": buster_hands},
@@ -1209,7 +1273,7 @@ class HistoryDB:
         # stats and streaks saw them); anything still unsettled -- only
         # possible when the game was quit mid-round -- after that.
         results = {id(r.hand): r for r in round_.results}
-        ordered = [(round_.spots[r.spot_index], r.hand) for r in round_.results]
+        ordered = [(round_.spot_at(r.spot_index), r.hand) for r in round_.results]
         seen = {id(h) for _, h in ordered}
         for spot in round_.spots:
             ordered.extend((spot, h) for h in spot.hands if id(h) not in seen)
@@ -1265,7 +1329,13 @@ class HistoryDB:
                 row[f"{key}_category"] = round_.sidebet_categories.get((spot.index, key)) if first else None
                 sidebet_pl += pl
             row["sidebet_pl"] = sidebet_pl
-            row["total_pl"] = main_pl + sidebet_pl
+            # The dealer's bet rides on each hand (a split hand's own, a
+            # double's doubled); one never settled (the round cut off by
+            # quitting) stays with the house.
+            row["dealer_bet"] = hand.dealer_bet
+            row["dealer_bet_pl"] = (hand.dealer_bet if hand.dealer_bet_outcome == "push" else 0.0) - hand.dealer_bet
+            row["dealer_take"] = hand.dealer_take
+            row["total_pl"] = main_pl + sidebet_pl + row["dealer_bet_pl"]
             rows.append(row)
         return rows
 

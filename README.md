@@ -4,7 +4,7 @@
 
 <p align="center">
 A full-screen casino for your terminal: walk onto the casino floor, pick a game, and play from one shared bankroll.<br>
-<b>Version 1.1.2</b> · <a href="https://github.com/dylaan1/Baddies-Casino/releases">Releases</a> · <a href="BLACKJACK.md">Full guide</a>
+<b>Version 1.1.3</b> · <a href="https://github.com/dylaan1/Baddies-Casino/releases">Releases</a> · <a href="BLACKJACK.md">Full guide</a>
 </p>
 
 ---
@@ -45,8 +45,8 @@ blackjack    # straight to the blackjack table
 ## How the casino works
 
 Baddie's Casino is laid out like a real one. You come in through the **casino floor**, sit down at a
-**game**, and every game plays from the same **bank**. Every round is written down, so the floor can show
-you how you've done.
+**game** with chips bought from the same **bank** every game shares, and cash them back in when you leave.
+Every round is written down, so the floor can show you how you've done.
 
 ```
                  ┌──────────────────────────┐
@@ -57,12 +57,13 @@ you how you've done.
                               ▼
   blackjack ───► ┌──────────────────────────┐
                  │    Classic Blackjack     │ ─────── quit ──► closes the casino
+                 │  (plays from your chips) │
                  └────────────┬─────────────┘
-                              │ wins and losses
-                              ▼
+              buy-in ▲        │ cash-out when you leave
+                     │        ▼
                  ┌──────────────────────────┐
-                 │   The bank (one balance  │
-                 │    for every game)       │
+                 │  The bank (your Total    │
+                 │  Bankroll, every game)   │
                  └──────────────────────────┘
 ```
 
@@ -74,11 +75,12 @@ edge of the screen, under the **BADDIE'S CASINO** sign, and three menus sit belo
 | Menu | What's in it |
 |---|---|
 | **Games** | Every game in the casino. Pick one to sit down at it. |
-| **Bank** | **Account Summary** (your balance, what each game has won, your deposits and withdrawals), **Deposit**, **Withdraw**, and **Transactions**. |
+| **Bank** | **Account Summary** (your bankroll, any chips still at a table, what each game has won, your deposits and withdrawals), **Deposit**, **Withdraw**, and **Transactions**. |
 | **Data** | **Historical Session Data**, **P/L Charts**, and **P/L by Dealer** for each game (see [Your records](#your-records)). |
 
 Move with the arrow keys (←/→ or Tab to switch menus), pick with Enter, or click an option and click it again.
-`q` leaves the casino.
+Your bankroll sits on the line under the menus, with the keys beside it; `q` (or a click on **q Exit Casino**)
+leaves the casino.
 
 ### The bank
 
@@ -88,27 +90,39 @@ taken out (each deposit and withdrawal listed with its date and the balance afte
 
 ```
 balance = deposited − withdrawn + what the games have won
+Total Bankroll = balance − whatever's at the tables right now
 ```
 
 Move money from the floor's Bank menu, or from inside a game (blackjack's `bank add N`, for example). Each
 change is written straight away and safely, so two games open at once never undo each other. A new player
 starts with a $10,000.00 opening deposit.
 
+**Chips.** Every game opens on a **buy-in** window: type an amount (in $5 steps) and it suggests a mix of
+chips, or count out the chips yourself, then **Play**. The buy-in moves from your **Total Bankroll** to the
+table as your **Session Balance**; wins and losses settle against the Session Balance only, and when you
+leave (exit, quit, or just close the Terminal window) it goes back into the Total Bankroll. A game that dies
+without leaving (a crash, a power cut) has its chips cashed back in the next time the bank is opened.
+
+| Chip | blue | pink | red | green | black | purple | yellow | orange | plaque |
+|---|---|---|---|---|---|---|---|---|---|
+| Value | $1 | $2.50 | $5 | $25 | $100 | $500 | $1,000 | $5,000 | $25,000 |
+
 ### Your records
 
 Every game logs its play, and the floor's **Data** menu reads it back without changing anything:
 
 - **Historical Session Data**: the game's lifetime totals, then a table of every session (newest first) with
-  its length, hands, W-L-P, amount wagered, P/L, and EV. Open a session for its full detail, including who
-  dealt it.
+  the game, its length, hands, W-L-P-X (won, lost, pushed, surrendered), buy-in and cash-out, amount wagered,
+  P/L, and EV. Open a session for its full detail, including who dealt it. (Sessions from before chips show
+  no buy-in or cash-out.)
 - **P/L Charts**: a line chart of the game's running profit and loss, round by round from $0, with its
   current, highest, and lowest points.
-- **P/L by Dealer**: how you've done against each dealer, best first: sessions, rounds, hands, W-L-P,
+- **P/L by Dealer**: how you've done against each dealer, best first: sessions, rounds, hands, W-L-P-X,
   wagered, P/L, and EV.
 
 ### Coming and going
 
-Every game leaves the same two ways, and both save first:
+Every game leaves the same two ways, and both save first and cash your chips back in:
 
 | Command | Does |
 |---|---|
@@ -120,18 +134,24 @@ Every game leaves the same two ways, and both save first:
 ### Classic Blackjack
 
 A full casino blackjack table built for practicing real-money play and card counting, run the way a real
-table runs: cards dealt one at a time, rightmost spot first, with the dealer's peek, insurance and even money,
-and surrender.
+table runs: cards dealt one at a time from the dealer's left (the rightmost spot as you see it), with the
+dealer's peek, insurance and even money, and surrender.
 
 - **A real table on screen.** Green felt inside a gold rail, the rules printed on the felt, cards with their
   shadows, wagers on chips in casino colors, a shoe that empties (watch the cut card come up) and a discard
-  tray that fills.
+  tray that fills. Your Total Bankroll, Session Balance, and chips sit top right.
+- **Real chips.** Bets are made from the chips you hold (the dealer makes change when you need it);
+  `buyin` buys more at the table and `colorup` trades small chips for bigger ones.
+- **Buttons.** Hit, Stand, Double, Split, and Surrender appear under the hand you're playing, and before a
+  round the dealer's banner says "Click or Press 'Return' to Deal"; click them or use their keys. Every menu
+  and window takes clicks.
 - **Dealers on rotation.** Ten dealers to start (Aster, Barret, Dong, Kayla, Matt, Oswego, Raysha, Steve, Thi,
   Xiang), named on the felt. A new one takes the table every session and every six shoes, and none deals
   twice in three rotations. `hire` and `fire` change the roster.
 - **Your rules, live.** 1–12 decks, fixed or random penetration, 3:2 or 6:5, H17 or S17, late, early, or no
   surrender, double after split, resplitting aces, table limits, and more, all changeable mid-session.
-- **Up to three spots**, with splits, resplits, and doubles (face-down options included).
+- **Four spots.** Bet on any open spot to play it, and on the spots beside it for up to three hands at once,
+  with splits, resplits, and doubles (face-down options included).
 - **Side bets**: Power Poker, Star 21, and Dealer Buster, with adjustable payouts.
 - **Card counting**: a live Hi-Lo running and true count (hide it to practice blind) and a bet spread
   reference.
@@ -144,8 +164,10 @@ and surrender.
 | Double / Split / Surrender | `D` / `P` / `X` |
 | Insurance or even money | `SPACE` yes, `RETURN` no |
 | Type a command | `/` (or click the command line), then e.g. `help`, `gamerules`, `dealers` |
+| Buy more chips / color up | `buyin 500`, `buyin green8 red20`, `colorup black5 purple` |
 
-Set wagers with the arrow keys (or a click) and digits on the betting grid, then `RETURN` to deal. The
+Set wagers with the arrow keys (or a click) and digits on the betting grid, then `RETURN` (or click Deal) to
+deal. The
 complete guide to every rule, command, and screen is in **[BLACKJACK.md](BLACKJACK.md)**.
 
 ## Installation
@@ -155,8 +177,12 @@ complete guide to every rule, command, and screen is in **[BLACKJACK.md](BLACKJA
 - Python 3.9 or later (`python3`)
 - macOS or Linux, where Python's `curses` and `sqlite3` modules come built in (on Windows,
   `pip install windows-curses` first)
-- A full-screen terminal window. Blackjack needs at least **187 × 50** characters and maximizes the window
-  when it starts.
+- A full-screen terminal window. On macOS's Terminal the casino puts its window into full screen and switches
+  it to the black **Pro** profile when it starts (putting your profile back when it closes), and asks for full
+  screen again if you leave it. Entering full screen by itself needs Terminal to have the Accessibility
+  permission (System Settings › Privacy & Security › Accessibility); without it the window is zoomed instead
+  and you press ⌃⌘F. `BADDIES_ALLOW_WINDOWED=1` turns all of this off. Blackjack needs at least **187 × 52**
+  characters.
 
 **Shell aliases** (optional): to start the casino, or go straight to a game, from any folder:
 
@@ -214,6 +240,38 @@ package (`pip install pyte`); without it they're skipped. [BLACKJACK.md](BLACKJA
 each check proves.
 
 ## What's new
+
+### 1.1.3
+
+- **Chips.** A buy-in window opens every game; you play from a Session Balance of real chips (nine colors,
+  $1 to the $25,000 plaque), cashed back into your Total Bankroll when you leave. `buyin` and `colorup` at
+  the table; Historical Session Data logs each session's game, buy-in, and cash-out.
+- **Full screen, on black.** The casino enters macOS full screen in the Pro profile and asks you back if you
+  leave it.
+- **Four spots.** Bet on any open spot to take it, and on the spots beside it for up to three hands; the
+  `hands` command is gone. Before a round, the dealer's banner says "Click or Press 'Return' to Deal".
+- **A cleaner table.** The felt runs to the top rail, which sits on the felt's green; balances and a chip chart
+  top right; the table's limits and the round's Net Return top left; the dealer's 21-tube chip rack over the
+  crease; the dealer's name left of the peek, their total right of it; a longer crease between the tray and the
+  shoe; the rules on a dark-green banner in ochre right under it; the casino's **BADDIE'S** logo in darker green
+  on the felt between the dealer and the players, under the cards as they're dealt; the counts under the discard
+  tray; the title in the bottom rail.
+- **Side bets on one line** under each wager, in their own colors. The move buttons sit in two rows under
+  them (Hit and Stand, then Double, Split, and Surrender), and the side bets' results sit along the felt's
+  last rows: during the hand, a side bet that wins on the deal flashes there while you play; once the round's
+  over, each result gets a banner of its own, stacked over the side bets' total.
+- **The dealer's bet.** A little gold spot over each wager takes a tip for the dealer, from $1 up to the spot's
+  bet, for one round. It rides on the hand, and a split or a double matches it when your Session Balance covers
+  it: a win pays it at the hand's odds and the dealer takes it all ("MATT TAKES $20"), a loss leaves it with the
+  house, a push hands it back. Every tip is recorded with its hand and dealer, and shows as **Dealer Tips** in
+  the stats and the floor's Data views.
+- **The command line** says "Enter command here" in gray until you type, and the message over it clears
+  after a few seconds. The payout tables and stats under it are centered, with a dotted line between the
+  Session and Lifetime stats.
+- **Buttons** for every move, and clicks everywhere. Help, Stats, and Game Rules are scrolling windows that
+  only Esc closes.
+- **W-L-P-X** scorelines (surrenders counted), for past sessions too.
+- **Smoother sound**: one long-lived player instead of a new process per sound.
 
 ### 1.1.2
 

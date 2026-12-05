@@ -53,7 +53,7 @@ def feed_oracle(o, r):
     if r.dealer_played_out:                                # Dealer Buster: once per dealer hand played out (the engine's own flag)
         o.record_sidebet_hand("dealer_buster", sum(spot.side_bet_wagers.get("dealer_buster", 0) > 0 for spot in r.spots))
     for (spot_index, key), category in r.sidebet_categories.items():
-        if category and (key != "dealer_buster" or spot_index == 0):
+        if category and (key != "dealer_buster" or spot_index == r.spots[0].index):   # (the dealer's hand: once a round)
             o.record_sidebet_occurrence(key, category)
     for res in r.side_bet_results:
         if res.win_amount > 0 and res.bet_key != "insurance":
@@ -81,17 +81,21 @@ def randomize(session, rng):
     r.double_facedown = rng.random() < 0.3
     r.double_blackjack = rng.random() < 0.3
     r.blackjack_payout = rng.choice([1.5, 1.2])
-    session.try_set_num_hands(rng.choice([1, 2, 3]))
     for key in ("power_poker", "star21", "dealer_buster"):
         getattr(r, key).enabled = rng.random() < 0.7
         getattr(r, key).max_bet = 100
 
 
-def wagers(session, rng):
-    for i in range(3):
-        session.wagers[i] = rng.choice([5, 10, 10.5, 25, 100])
+def wagers(session, rng, hands=None):
+    """Bets on 1 to 3 spots side by side, anywhere along the table (a single
+    deck: at most 2); the other spots open."""
+    hands = hands or rng.randint(1, session.max_hands())
+    first = rng.randint(0, engine.NUM_SPOTS - hands)
+    for i in range(engine.NUM_SPOTS):
+        playing = first <= i < first + hands
+        session.wagers[i] = rng.choice([5, 10, 10.5, 25, 100]) if playing else 0.0
         for key in ("power_poker", "star21", "dealer_buster"):
-            session.side_bet_wagers[i][key] = rng.choice([0, 0, 5, 10, 25])
+            session.side_bet_wagers[i][key] = rng.choice([0, 0, 5, 10, 25]) if playing else 0.0
 
 
 def run(n_rounds, seed):
@@ -108,7 +112,7 @@ def run(n_rounds, seed):
     for i in range(n_rounds):
         if i % 40 == 0:
             randomize(s, rng)
-        if i % 5 == 0:
+        if i % 5 == 0 or s.spot_problem():                   # (a shoe cut to one deck may have given up a spot)
             wagers(s, rng)
         if s.bankroll < 5000:
             s.deposit(30000, "audit top-up")
@@ -144,8 +148,7 @@ def run(n_rounds, seed):
     PRE["oracle"] = copy.deepcopy(ORACLE)
     PRE["rounds"] = rounds
     # a round cut off by quitting
-    s.try_set_num_hands(2)
-    wagers(s, rng)
+    wagers(s, rng, hands=2)
     r, err = engine.try_start_round(s)
     assert r is not None, err
     hist.record_round(s, r)
@@ -175,7 +178,7 @@ if __name__ == "__main__":
     print(f"rows {rows_n} | resets {dict(resets)} | rounds {rounds} | failsafe rounds flagged {flagged_rounds} | mid_round shoe rows {mid_shoes}")
     check(q("pragma integrity_check")[0][0] == "ok", "integrity")
     check(q("pragma foreign_key_check") == [], "foreign keys")
-    check(q("pragma user_version")[0][0] == history.SCHEMA_VERSION == 5, "schema version")
+    check(q("pragma user_version")[0][0] == history.SCHEMA_VERSION == 7, "schema version")
     unnamed = q("select (select count(*) from shoes where dealer_name is null) + (select count(*) from hands where dealer_name is null) c")[0]["c"]
     check(unnamed == 0, f"every shoe and hand logged names its dealer ({unnamed} don't)")
 
@@ -256,7 +259,7 @@ if __name__ == "__main__":
     for x in q("select * from hands"):
         check(x["outcome"] in ("win", "loss", "push", "surrender", "abandoned"), "outcome value")
         check((x["initial_bet"] * 2 == x["final_bet"]) == bool(x["doubled"]), "initial_bet/doubled")
-        check(abs(x["total_pl"] - (x["main_pl"] + x["sidebet_pl"])) < 1e-9, "total_pl")
+        check(abs(x["total_pl"] - (x["main_pl"] + x["sidebet_pl"] + x["dealer_bet_pl"])) < 1e-9, "total_pl")
         if x["hand_number"] != 1:
             check(x["insurance_wager"] == 0 and x["power_poker_wager"] == 0 and x["star21_wager"] == 0 and x["dealer_buster_wager"] == 0
                   and x["sidebet_pl"] == 0, "side bets only on hand 1")

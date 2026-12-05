@@ -161,7 +161,7 @@ s2.history.close(s2)
 persist.STATE_PATH.write_text('{"bankroll": 123, "rules": ')
 rules, w, sb = persist.load_state()
 warn = persist.take_load_warning()
-check(rules.to_dict() == rules_m.Rules().to_dict() and w == [rules.default_bet, 0.0, 0.0] and warn and "set aside" in warn,
+check(rules.to_dict() == rules_m.Rules().to_dict() and w == [rules.default_bet, 0.0, 0.0, 0.0] and warn and "set aside" in warn,
       f"corrupt state -> defaults + a warning: {warn}")
 aside = list(Path(HOME).glob(".cs-blackjack_state.json.corrupt-*"))
 check(len(aside) == 1 and aside[0].read_text() == '{"bankroll": 123, "rules": ', "the corrupt file is preserved byte for byte")
@@ -175,12 +175,12 @@ check(persist.take_load_warning() is not None, "a valid-JSON-but-wrong-shape fil
 legacy = {"bankroll": 777.5, "rules": {}, "stats": {"hands_lifetime": 12, "royal_flushes": 3}, "wagers": [25, 0, 0]}
 persist.STATE_PATH.write_text(json.dumps(legacy))
 rules, w, sb = persist.load_state()
-check(w[0] == 25, "an older state file loads")
+check(w == [0.0, 25.0, 0.0, 0.0], "an older state file loads (its three spots moved onto the four-spot table)")
 check(persist.pending_legacy_stats() == {"hands_lifetime": 12, "royal_flushes": 3}, "...and its stats block waits to be imported")
 check(persist.pending_legacy_bankroll() == 777.5, "...and so does its bankroll, for the casino bank")
 persist.save_state(rules, w, sb)
 saved = json.loads(persist.STATE_PATH.read_text())
-check(saved["schema_version"] == persist.STATE_SCHEMA_VERSION == 4, "a save writes schema_version 4")
+check(saved["schema_version"] == persist.STATE_SCHEMA_VERSION == 5, "a save writes schema_version 5")
 check(saved["stats"] == {"hands_lifetime": 12, "royal_flushes": 3} and saved["bankroll"] == 777.5,
       "...and carries the not-yet-imported stats and bankroll through untouched")
 persist.clear_legacy_stats()

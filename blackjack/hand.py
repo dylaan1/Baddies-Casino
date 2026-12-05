@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 
 from .cards import Card, TEN_VALUE_RANKS
 
@@ -22,6 +22,14 @@ class Hand:
     even_money_taken: bool = False
     double_hidden: bool = False  # True while a face-down double-down card hasn't been revealed yet
     settled: bool = False  # True once this hand's payout has been credited and recorded
+
+    # The dealer's bet riding on this hand (see engine.Spot.dealer_bet): a
+    # split hand gets one of its own, and a double doubles it, when the
+    # Session Balance covers it. dealer_bet_outcome is "win", "loss" or
+    # "push" once the hand's settled; dealer_take is what the dealer took.
+    dealer_bet: float = 0.0
+    dealer_bet_outcome: Optional[str] = None
+    dealer_take: float = 0.0
 
     def add_card(self, card: Card) -> None:
         self.cards.append(card)

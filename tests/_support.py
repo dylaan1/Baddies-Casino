@@ -174,10 +174,15 @@ def finish_round(r, policy=None):
 
 
 # ---------------------------------------------------------------- sessions
+def spot_wagers(hands, amount=10.0):
+    """$`amount` on the first `hands` spots from first base, the rest open."""
+    return [amount if i < hands else 0.0 for i in range(engine.NUM_SPOTS)]
+
+
 def make_session(decks=1, hands=1, history_db=None, bankroll=1e12, **rule_kw):
     rule_kw.setdefault("surrender", "off")
     rules = rules_m.Rules(num_decks=decks, num_hands=hands, **rule_kw)
-    s = engine.GameSession(bankroll, rules, [10, 10, 10], None, history=history_db)
+    s = engine.GameSession(bankroll, rules, spot_wagers(hands), None, history=history_db)
     return s
 
 

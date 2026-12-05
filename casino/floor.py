@@ -13,8 +13,9 @@ on the left, to sit down at a game; on the right, BANK -- the casino bank
 everything plays from (casino/bank.py): its summary and transaction list,
 and deposits and withdrawals -- with DATA beneath it, for each game's
 Historical Session Data, P/L Charts, and P/L by Dealer (casino/data_views.py). The bottom 15%
-of the screen holds no tables: just the balance, any message, the keys, and
-the intellectual-property notice on its purple strip.
+of the screen holds no tables: the Total Bankroll and the keys on the line
+under the menus, any message, and the intellectual-property notice on its
+purple strip.
 
 Up/Down move through a menu and stop at its ends, so the highlight never
 falls off -- except that BANK runs on into DATA below it, and DATA back up
@@ -40,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import data_views, tui
+from . import data_views, terminal, tui
 from .bank import Bank, Opening
 from .marquee import Marquee
 from .records import DealerTable, PLHistory, SessionRecord, money, signed
@@ -224,9 +225,9 @@ MIN_MENU_ROWS = 4  # options a menu shows before the sign is made smaller to fit
 BOTTOM_CLEAR = 0.15  # the bottom 15% of the screen holds no tables
 EDGE = 1  # the marquee's rows and columns, round the outside, that nothing else uses
 BANNER_TEXT = "Luxury Gaming & Amenities | Making Your Dreams Come True One Bet At A Time"
-LEAVE_TEXT = "q  Leave Casino"
-FOOTER = "↑↓ choose   ←→ switch side   Tab next menu   Enter select   click away to clear   q leave"
-SHORT_FOOTER = "↑↓ choose  ←→ side  Tab menu  Enter select  q leave"  # for a window too narrow for FOOTER
+EXIT_TEXT = "q Exit Casino"  # the footer's last item -- clicking it leaves, too
+FOOTER = "↑↓ choose   ←→ switch side   Tab next menu   Enter select   click away to clear   " + EXIT_TEXT
+SHORT_FOOTER = "↑↓ choose  ←→ side  Tab menu  Enter select  " + EXIT_TEXT  # for a window too narrow for FOOTER
 NOTICE = (
     "Intellectual Property of Dylan Behseresht, 2026. Any unauthorized redistribution of this software without "
     "express written consent is expressly prohibited."
@@ -245,10 +246,9 @@ class Layout:
     banner_x: int
     banner_w: int
     rects: List[Rect]  # each menu's box, by menu: GAMES, BANK, DATA
-    status_y: int  # balance (left) and LEAVE_TEXT (right), just under the boxes
+    status_y: int  # the Total Bankroll (left) and the keys (right, ending under the right-hand menus' border)
     message_y: int
-    leave_x: int
-    footer_y: int  # the keys
+    footer_right: int  # the column the keys end at
     notice: List[str]  # NOTICE, as one line or (in a narrow window) wrapped
     notice_y: int  # the row its first line is on: the last ones end just above the marquee
     fits: bool = True
@@ -292,8 +292,9 @@ class Floor:
         then the menus down to where the bottom 15% of the screen begins --
         GAMES down the left; BANK, just tall enough for its options, over DATA
         on the right, the two ending level. That bottom stretch holds the
-        status row (balance, Leave Casino), the message row, the keys, and
-        the notice just above the marquee. Across, each side's menus run from
+        status row (the Total Bankroll, and the keys flush right under the
+        right-hand menus), the message row, and the notice just above the
+        marquee. Across, each side's menus run from
         MENU_MARGIN_IN inches in from the screen's edge to MENU_GAP columns
         from the other side's, and the banner keeps BANNER_MARGIN_IN inches
         clear on either side. In a smaller window the sign shrinks first,
@@ -337,8 +338,7 @@ class Floor:
             rects=rects,
             status_y=box_last + 1,
             message_y=box_last + 2,
-            leave_x=xs[-1] + box_w - len(LEAVE_TEXT) - 1,
-            footer_y=height - EDGE - len(notice) - 1,
+            footer_right=xs[-1] + box_w - 1,
             notice=notice,
             notice_y=height - EDGE - len(notice),
             fits=box_w >= MIN_MENU_W and min(h for _, _, h, _ in rects) >= 3,
@@ -421,9 +421,9 @@ class Floor:
     def click(self, y: int, x: int) -> Optional[str]:
         """A left click: highlight the option under it, or pick it if it's
         already highlighted; on a menu's border, move into that menu; off the
-        menus, clear the highlight (or leave, on LEAVE_TEXT)."""
+        menus, clear the highlight (or leave, on the footer's EXIT_TEXT)."""
         lay = self.layout_cache
-        if lay is not None and y == lay.status_y and lay.leave_x <= x < lay.leave_x + len(LEAVE_TEXT):
+        if lay is not None and y == lay.status_y and lay.footer_right - len(EXIT_TEXT) < x <= lay.footer_right:
             return "quit"
         hit = self.item_at(y, x)
         if hit is None:
@@ -451,7 +451,13 @@ class Floor:
 
     def summary_lines(self) -> List[Tuple[str, str]]:
         bank = self.bank
-        rows = [("Balance", money(bank.balance)), ("", "")]
+        rows = [("Total Bankroll", money(bank.bankroll))]
+        names = {g.bank_key: g.name for g in self.games}
+        if bank.seats:
+            rows.append(("At the tables", money(bank.at_tables)))
+            for seat in bank.seats.values():
+                rows.append((f"  {seat.get('name') or names.get(seat.get('game'), seat.get('game'))}", money(float(seat.get("balance", 0)))))
+        rows.append(("", ""))
         rows.append(("Won at the games", signed(bank.total_winnings)))
         names = {g.bank_key: g.name for g in self.games}
         for key in list(names) + sorted(k for k in bank.game_winnings if k not in names):
@@ -460,15 +466,16 @@ class Floor:
             ("Deposited", money(bank.deposited)),
             ("Withdrawn", money(bank.withdrawn)),
             ("", ""),
-            ("Balance = deposited - withdrawn + won", ""),
+            ("Bankroll = deposited - withdrawn + won" + (" - at the tables" if bank.seats else ""), ""),
         ]
         return rows
 
     def transaction_lines(self) -> List[str]:
-        """Deposits and withdrawals, newest first."""
+        """Deposits, withdrawals, buy-ins and cash-outs, newest first."""
         lines = []
+        kinds = {"opening": "Opening", "deposit": "Deposit", "withdrawal": "Withdrawal", "buyin": "Buy-in", "cashout": "Cash-out"}
         for t in reversed(self.bank.transactions):
-            kind = {"opening": "Opening", "deposit": "Deposit", "withdrawal": "Withdrawal"}.get(t.get("kind"), str(t.get("kind")))
+            kind = kinds.get(t.get("kind"), str(t.get("kind")))
             lines.append(
                 f"{data_views.local_time(t.get('at', '')):<17}  {kind:<10}  {signed(float(t.get('amount', 0))):>14}  "
                 f"{money(float(t.get('balance', 0))):>14}  {t.get('note', '')}"
@@ -480,12 +487,12 @@ class Floor:
         bank = self.bank
         if amount <= 0:
             return "Enter an amount above $0."
-        if action == "withdraw" and amount > bank.balance + 1e-9:
-            return f"You can withdraw at most {money(max(bank.balance, 0.0))}."
+        if action == "withdraw" and amount > bank.bankroll + 1e-9:
+            return f"You can withdraw at most {money(max(bank.bankroll, 0.0))}."
         ok = bank.deposit(amount, "Casino floor") if action == "deposit" else bank.withdraw(amount, "Casino floor")
         verb = "Deposited" if action == "deposit" else "Withdrew"
         note = "" if ok else f" (but the bank file couldn't be saved: {bank.error})"
-        return f"{verb} {money(amount)} -- balance {money(bank.balance)}{note}"
+        return f"{verb} {money(amount)} -- bankroll {money(bank.bankroll)}{note}"
 
 
 def parse_amount(text: str) -> Optional[float]:
@@ -502,7 +509,7 @@ def parse_amount(text: str) -> Optional[float]:
 
 
 def draw(win, floor: Floor) -> None:
-    win.erase()
+    tui.clear(win)
     height, width = win.getmaxyx()
     lay = floor.layout(height, width)
     if not lay.fits:
@@ -528,15 +535,19 @@ def draw(win, floor: Floor) -> None:
             tui.put(win, by + 1 + row, bx + 1, text.ljust(bw - 2)[: bw - 2], curses.A_REVERSE if lit else 0)
 
     left_x = lay.rects[GAMES_MENU][1] + 1
-    tui.put(win, lay.status_y, left_x, "Balance:", curses.A_BOLD)
+    status = "Bankroll: "
+    tui.put(win, lay.status_y, left_x, status, curses.A_BOLD)
+    status_end = left_x + len(status)
     if floor.bank is not None:
-        balance = floor.bank.balance
-        tui.put(win, lay.status_y, left_x + 9, money(balance), tui.color(tui.GOOD if balance >= 0 else tui.BAD) | curses.A_BOLD)
-    tui.put(win, lay.status_y, lay.leave_x, LEAVE_TEXT, curses.A_DIM)
+        bankroll = money(floor.bank.bankroll)
+        tui.put(win, lay.status_y, status_end, bankroll, tui.color(tui.GOOD if floor.bank.bankroll >= 0 else tui.BAD) | curses.A_BOLD)
+        status_end += len(bankroll)
+    # The keys, on the same line, ending flush with the right-hand menus' border.
+    footer = FOOTER if lay.footer_right + 1 - len(FOOTER) > status_end + 2 else SHORT_FOOTER
+    footer_x = max(status_end + 2, lay.footer_right + 1 - len(footer))
+    tui.put(win, lay.status_y, footer_x, footer[: max(0, lay.footer_right + 1 - footer_x)], curses.A_DIM)
     if floor.message:
         tui.put(win, lay.message_y, max(0, (width - len(floor.message)) // 2), floor.message)
-    footer = FOOTER if len(FOOTER) <= width - 4 else SHORT_FOOTER
-    tui.put(win, lay.footer_y, max(EDGE + 1, (width - len(footer)) // 2), footer[: width - 4], curses.A_DIM)
     for i, line in enumerate(lay.notice):
         strip = f" {line} "  # the purple strip runs the length of the text, a space either side
         tui.put(win, lay.notice_y + i, max(EDGE + 1, (width - len(strip)) // 2), strip, tui.color(tui.NOTICE) | curses.A_BOLD)
@@ -551,7 +562,7 @@ def show_summary(win, floor: Floor) -> None:
         draw(win, floor)
         y, x, inner = tui.modal_frame(win, "ACCOUNT SUMMARY", len(rows) + 2, 50)
         for i, (label, value) in enumerate(rows):
-            attr = curses.A_BOLD if label == "Balance" else (curses.A_DIM if label.startswith("Balance =") else 0)
+            attr = curses.A_BOLD if label == "Total Bankroll" else (curses.A_DIM if label.startswith("Bankroll =") else 0)
             tui.put(win, y + 2 + i, x + 2, f"{label:<{inner - 16}}{value:>16}" if value else label, attr)
         tui.put(win, y + 2 + len(rows) + 1, x + 2, "Press any key to return", curses.A_DIM)
         floor.marquee.draw(win)
@@ -563,7 +574,7 @@ def show_summary(win, floor: Floor) -> None:
 
 def show_transactions(win, floor: Floor) -> None:
     lines = floor.transaction_lines()
-    header = f"{'When':<17}  {'Type':<10}  {'Amount':>14}  {'Balance':>14}  Note"
+    header = f"{'When':<17}  {'Type':<10}  {'Amount':>14}  {'Bankroll':>14}  Note"
     view = Viewport(len(lines), 1)
     while True:
         draw(win, floor)
@@ -573,7 +584,7 @@ def show_transactions(win, floor: Floor) -> None:
         y, x, inner = tui.modal_frame(win, "TRANSACTIONS", rows + 3, 100)
         tui.put(win, y + 2, x + 2, header[:inner], curses.A_BOLD)
         if not lines:
-            tui.put(win, y + 3, x + 2, "No deposits or withdrawals yet.")
+            tui.put(win, y + 3, x + 2, "No deposits, withdrawals or buy-ins yet.")
         for row, index in enumerate(view.visible):
             lit = index == view.cursor
             tui.put(win, y + 3 + row, x + 2, lines[index][:inner].ljust(inner), curses.A_REVERSE if lit else 0)
@@ -599,7 +610,7 @@ def show_transactions(win, floor: Floor) -> None:
 def prompt_amount(win, floor: Floor, action: str) -> None:
     """Ask for a deposit or withdrawal amount, and make it."""
     title = "DEPOSIT" if action == "deposit" else "WITHDRAW"
-    hint = f"Balance {money(floor.bank.balance)}"
+    hint = f"Bankroll {money(floor.bank.bankroll)}"
     typed, error = "", ""
     curses.curs_set(1)
     try:
@@ -666,6 +677,7 @@ def _floor_main(win, floor: Floor) -> Optional[Game]:
     curses.curs_set(0)
     win.keypad(True)
     tui.init_colors()
+    tui.set_base(tui.color(tui.BASE))
     escdelay = curses.get_escdelay() if hasattr(curses, "get_escdelay") else None
     if escdelay is not None:
         curses.set_escdelay(25)  # Esc clears the highlight -- don't make it wait a second
@@ -675,6 +687,8 @@ def _floor_main(win, floor: Floor) -> Optional[Game]:
     except curses.error:
         pass
     floor.open_bank()
+    if not terminal.wait_for_full_screen(win):
+        return None
     try:
         while True:
             draw(win, floor)
@@ -682,6 +696,10 @@ def _floor_main(win, floor: Floor) -> Optional[Game]:
             # blackjack polls every 100 ms to animate -- never carry over)
             ch = tui.getch(win, floor.marquee)
             action = None
+            if ch == curses.KEY_RESIZE:
+                if not terminal.is_full_screen(force=True) and not terminal.wait_for_full_screen(win):
+                    return None
+                continue
             if ch == curses.KEY_MOUSE:
                 event = tui.mouse()
                 if event is None:
@@ -731,8 +749,13 @@ def run(games: Optional[List[Game]] = None) -> None:
     except Exception:  # pragma: no cover - a closed stdout just means no maximize
         pass
     floor = Floor(games)
-    while True:
-        game = curses.wrapper(_floor_main, floor)
-        if game is None or game.launch() == "quit":
-            return
-        floor.message = f"Back on the floor from {game.name}."
+    window = terminal.Session()  # full screen, in the "Pro" look (see casino/terminal.py)
+    window.start()
+    try:
+        while True:
+            game = curses.wrapper(_floor_main, floor)
+            if game is None or game.launch() == "quit":
+                return
+            floor.message = f"Back on the floor from {game.name}."
+    finally:
+        window.finish()

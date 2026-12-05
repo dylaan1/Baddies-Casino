@@ -15,7 +15,7 @@ def new_session(decks=1, hands=1):
     rules.num_decks, rules.num_hands, rules.surrender = decks, hands, "off"
     hist = history.HistoryDB.open()
     s = S.game_session(rules, wagers, sbw, hist)
-    s.wagers[:] = [10, 10, 10]
+    s.wagers[:] = S.spot_wagers(hands)
     return s, hist
 
 
@@ -118,7 +118,7 @@ conn.execute("""INSERT INTO hands (round_id, session_id, played_at, spot_number,
 conn.commit()
 conn.close()
 h = history.HistoryDB.open(v2)
-check(h.error is None and h.conn.execute("pragma user_version").fetchone()[0] == history.SCHEMA_VERSION == 5, "a v2 database upgrades to v5 on open")
+check(h.error is None and h.conn.execute("pragma user_version").fetchone()[0] == history.SCHEMA_VERSION == 7, "a v2 database upgrades to v7 on open")
 check("reshuffled_mid_round" in [r[1] for r in h.conn.execute("pragma table_info(hands)")], "the hands table gained reshuffled_mid_round")
 check(h.conn.execute("select reshuffled_mid_round from hands").fetchone()[0] == 0, "existing rows read 0 (no reshuffle) -- the truth for everything logged before this feature")
 h.conn.close()
@@ -134,7 +134,7 @@ conn.execute("""INSERT INTO shoes (session_id, cut_at, cut_reason, num_decks, pe
 conn.commit()
 conn.close()
 h = history.HistoryDB.open(v1)
-check(h.error is None and h.conn.execute("pragma user_version").fetchone()[0] == 5, "a v1 database upgrades all the way to v5")
+check(h.error is None and h.conn.execute("pragma user_version").fetchone()[0] == 7, "a v1 database upgrades all the way to v7")
 mig = h.conn.execute("select card_order from shoes").fetchone()[0]
 check(mig == full[:20] + "|" + full[20:], "its card_order gets the '|' put in at cards_dealt (10 cards dealt)")
 check(h.conn.execute("select count(*) from imported_stats").fetchone()[0] == 0, "imported_stats exists (empty)")
@@ -175,7 +175,7 @@ conn.row_factory = sqlite3.Row
 before = [dict(r) for r in conn.execute("select * from sessions order by session_id")]
 conn.close()
 h = history.HistoryDB.open(v3)
-check(h.error is None and h.conn.execute("pragma user_version").fetchone()[0] == 5, "a v3 database upgrades to v5")
+check(h.error is None and h.conn.execute("pragma user_version").fetchone()[0] == 7, "a v3 database upgrades to v7")
 cols = [r[1] for r in h.conn.execute("pragma table_info(sessions)")]
 check("dealer_21s" in cols and "dealer_pulled_21s" not in cols and "longest_push_streak" in cols,
       "sessions: dealer_pulled_21s renamed to dealer_21s, longest_push_streak added")
@@ -264,10 +264,15 @@ for shoe_id in (1, 2, 2):
 conn.commit()
 conn.close()
 h = history.HistoryDB.open(v4)
-check(h.error is None and h.conn.execute("pragma user_version").fetchone()[0] == 5
+check(h.error is None and h.conn.execute("pragma user_version").fetchone()[0] == 7
       and "dealer_name" in [r[1] for r in h.conn.execute("pragma table_info(shoes)")]
       and "dealer_name" in [r[1] for r in h.conn.execute("pragma table_info(hands)")],
-      "a v4 database upgrades to v5: shoes and hands gain dealer_name")
+      "a v4 database upgrades through v5 (shoes and hands gain dealer_name) to v7")
+check([tuple(r) for r in h.conn.execute("select game, buy_in, cash_out from sessions")] == [("Classic Blackjack", None, None)],
+      "v6: every session logged before it is Classic Blackjack, with no buy-in or cash-out (there were no chips)")
+check([tuple(r) for r in h.conn.execute("select dealer_bet, dealer_bet_pl, dealer_take from hands")] == [(0.0, 0.0, 0.0)] * 3
+      and [tuple(r) for r in h.conn.execute("select dealer_bet_pl from sessions")] == [(0.0,)],
+      "v7: every hand logged before it had no dealer's bet (0 bet, 0 P/L, 0 taken), nor did its session")
 check([r[0] for r in h.conn.execute("select dealer_name from shoes order by shoe_id")] == [None, "Kayla", None, None, None],
       "a shoe cut since the dealers arrived gets its dealer back (the last of the rotation in its rules); anything else stays unknown")
 check([r[0] for r in h.conn.execute("select dealer_name from hands order by hand_id")] == [None, "Kayla", "Kayla"],
@@ -294,7 +299,7 @@ check(h.error is not None and conn.execute("pragma user_version").fetchone()[0] 
       f"an upgrade that fails part-way leaves the database exactly at v4, columns and all ({h.error})")
 conn.close()
 h = history.HistoryDB.open(v4b)
-check(h.error is None and h.conn.execute("pragma user_version").fetchone()[0] == 5, "...and the next launch upgrades it")
+check(h.error is None and h.conn.execute("pragma user_version").fetchone()[0] == 7, "...and the next launch upgrades it")
 h.conn.close()
 
 check.finish("check_history_reshuffle")

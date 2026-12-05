@@ -15,6 +15,7 @@ import io
 import json
 import math
 import os
+import shutil
 import sqlite3
 import random
 from pathlib import Path
@@ -57,7 +58,7 @@ S.reset_data()
 b = bank_m.Bank.open()
 check(abs(b.balance - bank_m.DEFAULT_OPENING_DEPOSIT) < 1e-9 and b.deposited == bank_m.DEFAULT_OPENING_DEPOSIT and b.game_winnings == {},
       f"a new player's bank opens with the default deposit: {b.balance}")
-check(BANK.exists() and on_disk()["schema_version"] == 1 and b.transactions[0]["kind"] == "opening", "...written to ~/.baddies-casino/bank.json, opening entry first")
+check(BANK.exists() and on_disk()["schema_version"] == 2 and b.transactions[0]["kind"] == "opening", "...written to ~/.baddies-casino/bank.json, opening entry first")
 
 # =============================================================== B. changes, and the one rule the balance follows
 b.deposit(500, "test")
@@ -224,9 +225,10 @@ check(gy == by == lay.banner_y + 2 and gx == inch and bx + bw == W - inch and bx
       f"a blank row, then the menus: 1 inch ({inch} columns) in from each side, the usual gap between the two sides")
 check(bh == len(floor_m.BANK_ITEMS) + 2 and dy == by + bh + 1, "BANK ends right after Transactions, DATA starts a row below it")
 check(gy + gh == dy + dh == H - math.ceil(H * 0.15) and lay.status_y == gy + gh,
-      "GAMES and DATA both end where the bottom 15% of the screen begins, the balance just below")
-check(lay.notice == [floor_m.NOTICE] and lay.notice_y == H - 2 and lay.footer_y == H - 3,
-      "the notice sits on the row above the marquee, the keys just above it")
+      "GAMES and DATA both end where the bottom 15% of the screen begins, the bankroll just below")
+check(lay.footer_right == bx + bw - 1 and floor_m.FOOTER.endswith("q Exit Casino") and not hasattr(floor_m, "LEAVE_TEXT"),
+      "the keys share the bankroll's line, ending flush with the right-hand menus' border, 'q Exit Casino' last")
+check(lay.notice == [floor_m.NOTICE] and lay.notice_y == H - 2, "the notice sits on the row above the marquee")
 narrow = floor_m.Floor().layout(24, 80)
 check(narrow.fits and len(narrow.notice) > 1 and narrow.notice_y + len(narrow.notice) == 23 and " ".join(narrow.notice) == floor_m.NOTICE
       and all(len(line) + 2 <= 80 - 4 for line in narrow.notice),
@@ -279,7 +281,8 @@ history_at = (dy + 1, dx + 4)
 check(f.click(*history_at) is None and f.focus == 2 and f.click(*history_at) == "data:sessions", "the same in DATA")
 check(f.click(0, 0) is None and f.focus is None, "a click off the menus clears the highlight")
 check(f.click(by, bx + 8) is None and f.focus == 1, "a click on a menu's border moves into that menu")
-check(f.click(lay.status_y, lay.leave_x + 2) == "quit", "a click on 'Leave Casino' leaves")
+check(f.click(lay.status_y, lay.footer_right - 2) == "quit" and f.click(lay.status_y, lay.footer_right - len(floor_m.EXIT_TEXT) - 3) is None,
+      "a click on 'q Exit Casino' leaves; the rest of the keys line doesn't")
 f.wheel(gy + 2, gx + 4, 1)
 check(f.focus == 0 and f.menus[0].cursor == 39, "the scroll wheel over a menu moves its highlight (stopping at the end)")
 
@@ -303,9 +306,9 @@ f = floor_m.Floor()
 f.open_bank()
 check(any(label.strip() == "Classic Blackjack" for label, _ in f.summary_lines()), "the account summary lists blackjack's winnings even before it's played")
 check(f.move_money("deposit", 0).startswith("Enter an amount") and f.move_money("withdraw", 10_000.01).startswith("You can withdraw at most $10,000.00"),
-      "the floor won't move $0, or withdraw more than the balance")
+      "the floor won't move $0, or withdraw more than the bankroll")
 msg = f.move_money("withdraw", 2_500)
-check(msg.startswith("Withdrew $2,500.00 -- balance $7,500.00") and bank_m.Bank.open().transactions[-1]["note"] == "Casino floor", f"a withdrawal from the floor: {msg}")
+check(msg.startswith("Withdrew $2,500.00 -- bankroll $7,500.00") and bank_m.Bank.open().transactions[-1]["note"] == "Casino floor", f"a withdrawal from the floor: {msg}")
 lines = f.transaction_lines()
 check(len(lines) == 2 and "Withdrawal" in lines[0] and "-$2,500.00" in lines[0] and "Opening" in lines[1], "transactions list newest first")
 check([floor_m.parse_amount(t) for t in ("1,500", "$250.50", "abc")] == [1500.0, 250.5, None], "amounts can be typed with commas or a $")
@@ -393,7 +396,7 @@ rows = {r["session_id"]: r for r in hist.conn.execute("select * from sessions")}
 check([r.number for r in recs] == sorted(rows, reverse=True) and all(rows[r.number]["hands_played"] == r.hands for r in recs),
       "one record per session, newest first, with its hands")
 total = hist.conn.execute("select sum(total_pl) from hands").fetchone()[0]
-check(abs(sum(r.total_pl for r in recs) - total) < 1e-6 and all(abs(r.main_pl + r.side_pl - r.total_pl) < 1e-9 for r in recs),
+check(abs(sum(r.total_pl for r in recs) - total) < 1e-6 and all(abs(r.main_pl + r.side_pl + r.dealer_bet_pl - r.total_pl) < 1e-9 for r in recs),
       "their P/L adds up to every hand's")
 first = recs[-1]
 details = dict(first.details)
@@ -409,7 +412,7 @@ for (_, value), (round_pl,) in zip(pl.rounds, hist.conn.execute("select sum(tota
     running += round_pl
     ok = ok and abs(value - running) < 1e-6
 check(ok, "...each point the running P/L after its round, from $0")
-check(data_views.session_header().split()[0] == "Started" and data_views.session_row(first).count("$") == 4 and
+check(data_views.session_header().split()[0] == "Started" and data_views.session_row(first).count("$") == 5 and "Tips" in data_views.session_header() and
       f"{len(recs)} sessions" in data_views.session_totals(recs), "the session table's rows and totals")
 detail = dict(data_views.session_detail(first))
 check(detail["Total P/L"] == bjrecords.signed(first.total_pl) and detail["Doubles"] == details["Doubles"], "a session's detail view: the common figures, then blackjack's")
@@ -457,7 +460,7 @@ old_hands, old_pl = hist.conn.execute("select sum(outcome <> 'abandoned'), sum(t
 check(table.unrecorded_hands == old_hands and abs(table.unrecorded_pl - old_pl) < 1e-6
       and dict(bjrecords.sessions()[-1].details)["Dealt by"] == "not recorded (before the dealers)",
       f"play from before dealers were recorded: left out of the table, and counted in its note ({table.unrecorded_hands} hands)")
-check(data_views.dealer_header().split()[0] == "Dealer" and data_views.dealer_row(table.dealers[0]).count("$") == 4
+check(data_views.dealer_header().split()[0] == "Dealer" and data_views.dealer_row(table.dealers[0]).count("$") == 5 and "Tips" in data_views.dealer_header()
       and data_views.dealer_totals(table).startswith(f"{len(table.dealers)} dealer")
       and data_views.unrecorded_note(table).startswith(f"Not included: {old_hands:,} hands from before dealers were recorded")
       and data_views.unrecorded_note(bjrecords.DealerTable()) == "",
@@ -479,5 +482,195 @@ try:
     check(False, "an out-of-date history database is reported")
 except S.casino_records.RecordsError as exc:
     check("Open Classic Blackjack once" in str(exc), f"an out-of-date history database says how to fix it: {exc}")
+# A v6 database -- from before the dealer's bets, which the floor may open before the game has upgraded it --
+# still reads, its dealer's bets as none.
+v6 = Path(HOME) / "v6.db"
+shutil.copy(other, v6)
+conn6 = sqlite3.connect(v6)
+for table, column in (("hands", "dealer_bet"), ("hands", "dealer_bet_pl"), ("hands", "dealer_take"), ("sessions", "dealer_bet_pl")):
+    conn6.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+conn6.execute("pragma user_version = 6")
+conn6.commit()
+conn6.close()
+recs6, table6 = bjrecords.sessions(v6), bjrecords.dealers(v6)
+check(len(recs6) == 1 and recs6[0].dealer_bet_pl == 0 and [d.hands for d in table6.dealers] == [3]
+      and all(d.dealer_bet_pl == 0 for d in table6.dealers),
+      "a v6 history database (before the dealer's bets) still reads on the floor, with no dealer's bets")
+
+# =============================================================== M. chips: seats, buy-ins, cash-outs (v1.1.3)
+chips_m = importlib.import_module("casino.chips")
+chip_ui = importlib.import_module("casino.chip_ui")
+S.reset_data()
+
+
+def seated(buy_in_stack):
+    """What the game does on launch since v1.1.3 (ui._main): the bank, then the buy-in -- a seat at the table
+    holding the chips -- then the session, playing from them."""
+    rules, wagers, sbw = persist.load_state()
+    hist = history.HistoryDB.open()
+    bank = S.bjbank.open_bank(hist)
+    seat = bank_m.new_seat_id()
+    bank.buy_in(seat, "blackjack", "Classic Blackjack", chips_m.value(buy_in_stack), buy_in_stack)
+    return engine.GameSession(0.0, rules, wagers, sbw, history=hist, bank=bank, rack=chips_m.Rack(buy_in_stack), seat=seat), hist
+
+
+stack = chips_m.suggested_stack(1_000, 0, 5_000)
+s, hist = seated(stack)
+b = s.bank
+check(abs(s.bankroll - 1_000) < 1e-9 and abs(s.total_bankroll - 9_000) < 1e-9 and abs(b.balance - 10_000) < 1e-9,
+      "a $1,000 buy-in: the Session Balance is $1,000, the Total Bankroll $9,000 -- the bank's balance hasn't changed")
+check(b.transactions[-1]["kind"] == "buyin" and b.transactions[-1]["amount"] == -1_000 and abs(b.transactions[-1]["balance"] - 9_000) < 1e-9,
+      "...the buy-in is a transaction, noting the Total Bankroll after it")
+seat = dict(on_disk()["seats"][s.seat])
+check(seat["buy_in"] == 1_000 and seat["balance"] == 1_000 and seat["pid"] == os.getpid() and chips_m.value(seat["chips"]) == 1_000,
+      "...and the bank file holds the seat: who, what was bought in, the chips")
+play(s, 40, seed=21)
+won = hist.conn.execute("select sum(total_pl) from hands").fetchone()[0]
+check(abs(s.bankroll - (1_000 + won)) < 1e-6 and abs(s.total_bankroll - 9_000) < 1e-9 and abs(bank_m.Bank.open().bankroll - 9_000) < 1e-6,
+      f"wins and losses settle against the Session Balance only ({won:+,.2f}); the Total Bankroll doesn't move")
+check(abs(on_disk()["seats"][s.seat]["balance"] - s.bankroll) < 1e-6 and abs(bank_m.Bank.open().game_winnings["blackjack"] - won) < 1e-6,
+      "...the seat's balance and blackjack's winnings in the bank keep up as each round is saved")
+check(abs(chips_m.value(s.rack.chips) + s.rack.change - s.bankroll) < 1e-9 and all(n >= 0 for n in s.rack.chips.values()),
+      f"the Session Balance is always exactly the chips (plus any loose change): {chips_m.describe(s.rack.chips)}")
+cmd = lambda text: commands.handle_command(text, s)
+check(cmd("buyin 10000").startswith("Buy-in $10,000 is more than your Total Bankroll"), "a buy-in can't be more than the Total Bankroll")
+check(cmd("buyin 7").startswith("Buy-ins go in $5 steps"), "buy-ins go in $5 steps")
+before = s.bankroll
+msg = cmd("buyin 5000")
+check(msg.startswith("Bought 1 orange ($5,000)") and abs(s.bankroll - before - 5_000) < 1e-6 and abs(s.total_bankroll - 4_000) < 1e-9,
+      f"'buyin 5000' -- the ATM at the table: the biggest chips that make it, from the Total Bankroll: {msg}")
+greens, reds, blacks = s.rack.chips["green"], s.rack.chips["red"], s.rack.chips["black"]
+msg = cmd("buyin green8 red20 black2")
+check(s.rack.chips["green"] == greens + 8 and s.rack.chips["red"] == reds + 20 and s.rack.chips["black"] == blacks + 2
+      and abs(s.total_bankroll - 3_500) < 1e-9, f"'buyin green8 red20 black2' debits $500 for exactly those chips: {msg}")
+before, purples = s.bankroll, s.rack.chips["purple"]
+s.rack.chips["black"] = max(s.rack.chips["black"], 5)
+before = s.bankroll
+msg = cmd("colorup black5 purple")
+check(msg.startswith("Colored up 5 black for 1 purple") and s.rack.chips["purple"] == purples + 1 and abs(s.bankroll - before) < 1e-9,
+      "'colorup black5 purple': five blacks become a purple, the Session Balance unchanged")
+check(cmd("colorup purple black").startswith("colorup trades smaller chips for bigger ones"), "...and only ever goes up")
+check(cmd("bank add 250").startswith("Total Bankroll +$250.00") and abs(s.total_bankroll - 3_750) < 1e-9 and abs(s.bankroll - before) < 1e-9,
+      "'bank add' adds to the Total Bankroll; the chips on the table stay as they are")
+hist.conn.commit()
+session_buy_in = s.session_buy_in
+S.ui.save_game(s)
+hist.close(s)
+cashed = s.cash_out()
+after = bank_m.Bank.open()
+check(not after.seats and abs(after.bankroll - after.balance) < 1e-9 and abs(after.bankroll - (3_750 + cashed)) < 1e-6
+      and after.transactions[-1]["kind"] == "cashout" and abs(after.transactions[-1]["amount"] - cashed) < 1e-9,
+      f"leaving the table cashes the chips ({cashed:,.2f}) back into the Total Bankroll and closes the seat")
+row = history.HistoryDB.open().conn.execute("select game, buy_in, cash_out, end_reason from sessions order by session_id desc").fetchone()
+check(tuple(row) == ("Classic Blackjack", session_buy_in, cashed, "quit") and abs(session_buy_in - 6_500) < 1e-9,
+      f"the session's log notes the game, every buy-in ($1,000 + $5,000 + $500), and the cash-out: {tuple(row)}")
+rec = bjrecords.sessions()[0]
+check(rec.game == "Classic Blackjack" and rec.buy_in == session_buy_in and rec.cash_out == cashed
+      and data_views.session_header().split()[:2] == ["Started", "Game"] and "W-L-P-X" in data_views.session_header()
+      and f"{rec.won}-{rec.lost}-{rec.pushed}-{rec.surrendered}" in data_views.session_row(rec),
+      "Historical Session Data shows the game, buy-in, cash-out, and W-L-P-X")
+
+# a game that dies without leaving the table: its seat is cashed out the next time the bank is opened
+s, hist = seated({"black": 3})
+play(s, 5, seed=22)
+dead = dict(bank_m.Bank.open().seats[s.seat], pid=999_999_999)
+data = on_disk()
+data["seats"][s.seat] = dead
+BANK.write_text(json.dumps(data))
+reopened = bank_m.Bank.open()
+check(not reopened.seats and reopened.warning and "back in the bankroll" in reopened.warning
+      and reopened.transactions[-1]["kind"] == "cashout" and abs(reopened.transactions[-1]["amount"] - s.bankroll) < 1e-6,
+      f"a seat whose game is gone (killed, power cut) goes back to the bankroll at its last saved balance: {reopened.warning}")
+hist.close(s)
+
+# the buy-in window, apart from the screen
+form = chip_ui.BuyInForm(36_380, 5, 5_000, default=1_000)
+check(form.amount == 1_000 and abs(form.total - 1_000) < 1e-9 and form.problem() is None, "the buy-in window starts at its default, with chips suggested for it")
+form.focus_on("amount")
+for d in "2505":
+    form.digit(d)
+check(form.amount == 2_505 and abs(form.total - 2_505) < 1e-9, "typing an amount suggests chips that add up to it")
+form.focus_on("green")
+form.digit("4")
+check(form.counts["green"] == 4 and abs(form.amount - form.total) < 1e-9, "...and changing a chip count adds the chips back up into the amount")
+form.focus_on("blue")
+form.digit("3")
+check(form.problem() and "$5 steps" in form.problem() and form.play() is None, "Play refuses anything but $5 steps")
+form.focus_on("amount")
+for d in "40000":
+    form.digit(d)
+check("more than your Total Bankroll" in form.problem(), "...or more than the Total Bankroll")
+form.focus_on("amount")
+form.step(1)
+check(form.amount == 40_005, "+ steps the amount by $5")
+broke = chip_ui.BuyInForm(3, 5, 5_000)
+check(broke.amount == 0 and "deposit more" in (broke.problem() or ""), "with less than $5 in the bankroll, the window says to deposit")
+
+# =============================================================== N. knowing the window is full screen (macOS Terminal)
+from casino import terminal as term_m
+
+SCREEN = [[1440, 900]]
+check(term_m.judge_full({"w": 1440, "h": 900, "screens": SCREEN}), "a window the screen's size is full screen")
+check(term_m.judge_full({"w": 1440, "h": 872, "screens": SCREEN}),
+      "...and so is one 28 points short: the tab bar a full-screen window with tabs keeps across its top")
+check(term_m.judge_full({"w": 1470, "h": 891, "screens": [[1470, 956]]}), "...or a notch and a tab bar")
+check(not term_m.judge_full({"w": 1438, "h": 809, "screens": SCREEN}), "a zoomed window isn't (measured: 1438x809)")
+check(not term_m.judge_full({"w": 1440, "h": 700, "screens": SCREEN}), "...nor one the screen's width but far short of its height")
+check(term_m.judge_full({"w": 1920, "h": 1080, "screens": [[1440, 900], [1920, 1080]]}), "any screen's size counts")
+check(term_m.judge_full({"w": 1438, "h": 809, "screens": SCREEN, "ax": True})
+      and not term_m.judge_full({"w": 1440, "h": 900, "screens": SCREEN, "ax": False}),
+      "macOS's own answer (AXFullScreen) beats the measuring")
+
+calls, scripts, replies = [], [], []
+
+
+class _Done:
+    def __init__(self, out):
+        self.returncode, self.stdout, self.stderr = 0, out, ""
+
+
+def _fake_run(cmd, **kw):
+    calls.append(cmd)
+    reply = replies.pop(0)
+    if reply == "timeout":
+        raise term_m.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+    return _Done(json.dumps(reply))
+
+
+saved = (term_m.subprocess.run, term_m.enabled, term_m._tty, term_m._applescript, term_m.time.sleep, dict(term_m._ax))
+term_m.subprocess.run, term_m.enabled, term_m._tty = _fake_run, (lambda: True), (lambda: "/dev/ttys009")
+term_m._applescript = lambda script: scripts.append(script) or True
+term_m.time.sleep = lambda s: None
+try:
+    tabbed = {"found": True, "id": 7, "name": "x", "w": 1440, "h": 872, "screens": SCREEN, "profile": "Pro"}
+    term_m._ax["ok"] = None
+    replies[:] = [dict(tabbed, ax=True)]
+    state = term_m.window_state()
+    check(state["full"] and calls[-1][-1] == "ax" and term_m._ax["ok"] is True,
+          "the window's full screen is asked of macOS, and its yes is taken (a tabbed window, 1440x872)")
+    replies[:] = [dict(tabbed, w=1438, h=809, axError="Error: not allowed assistive access")]
+    state = term_m.window_state()
+    check(not state["full"] and term_m._ax["ok"] is False, "a refusal from System Events falls back to measuring")
+    replies[:] = [dict(tabbed)]
+    term_m.window_state()
+    check(calls[-1][-1] == "/dev/ttys009", "...and it isn't asked again that run")
+    term_m._ax["ok"] = None
+    replies[:] = ["timeout", dict(tabbed)]
+    n = len(calls)
+    state = term_m.window_state()
+    check(state is not None and state["full"] and len(calls) == n + 2 and calls[-1][-1] == "/dev/ttys009"
+          and term_m._ax["ok"] is False,
+          "System Events left waiting (a consent dialog not answered yet) is asked once, then measured without it")
+    del scripts[:]
+    check(term_m.enter_full_screen(7) is False and len(scripts) == 1 and "zoomed" in scripts[0],
+          "...and without it, entering full screen zooms the window instead of asking")
+    term_m._ax["ok"] = True
+    del scripts[:]
+    check(term_m.enter_full_screen(7) is True and "AXFullScreen" in scripts[0], "with it, full screen is asked for")
+finally:
+    (term_m.subprocess.run, term_m.enabled, term_m._tty, term_m._applescript, term_m.time.sleep, ax) = saved
+    term_m._ax.clear()
+    term_m._ax.update(ax)
+
 
 check.finish("check_casino")

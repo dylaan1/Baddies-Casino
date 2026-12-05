@@ -55,6 +55,7 @@ class Stats:
     lifetime_power_poker_pl: float = 0.0
     lifetime_star21_pl: float = 0.0
     lifetime_dealer_buster_pl: float = 0.0
+    lifetime_dealer_bet_pl: float = 0.0  # what the dealer's bets cost (see engine.Spot.dealer_bet)
 
     # "<bet_key>:<category_key>" -> lifetime occurrence count, e.g.
     # "star21:suited777d" -- covers every category on all three payout
@@ -97,6 +98,7 @@ class Stats:
 
     session_main_pl: float = 0.0
     session_sidebet_pl: float = 0.0
+    session_dealer_bet_pl: float = 0.0
     session_player_wins: int = 0
     session_dealer_wins: int = 0
     session_pushes: int = 0
@@ -113,10 +115,10 @@ class Stats:
         return self.lifetime_main_pl / self.lifetime_main_wagered * 100.0
 
     def total_lifetime_pl(self) -> float:
-        return self.lifetime_main_pl + self.lifetime_sidebet_pl
+        return self.lifetime_main_pl + self.lifetime_sidebet_pl + self.lifetime_dealer_bet_pl
 
     def session_pl(self) -> float:
-        return self.session_main_pl + self.session_sidebet_pl
+        return self.session_main_pl + self.session_sidebet_pl + self.session_dealer_bet_pl
 
     @classmethod
     def from_legacy_dict(cls, data: dict) -> "Stats":
