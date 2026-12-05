@@ -4,7 +4,7 @@
 
 <p align="center">
 A full-screen casino for your terminal: walk onto the casino floor, pick a game, and play from one shared bankroll.<br>
-<b>Version 1.1.2</b> · <a href="https://github.com/dylaan1/Baddies-Casino/releases">Releases</a> · <a href="BLACKJACK.md">Full guide</a>
+<b>Version 1.1.3</b> · <a href="https://github.com/dylaan1/Baddies-Casino/releases">Releases</a> · <a href="BLACKJACK.md">Full guide</a>
 </p>
 
 ---
@@ -241,7 +241,7 @@ each check proves.
 
 ## What's new
 
-### 1.1.3 (unreleased)
+### 1.1.3
 
 - **Chips.** A buy-in window opens every game; you play from a Session Balance of real chips (nine colors,
   $1 to the $25,000 plaque), cashed back into your Total Bankroll when you leave. `buyin` and `colorup` at

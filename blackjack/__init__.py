@@ -2,4 +2,4 @@
 counting, side bets, and configurable casino rules.
 """
 
-__version__ = "1.1.2"
+__version__ = "1.1.3"
