@@ -20,7 +20,17 @@ SIDE_BET_KEYS = ("power_poker", "star21", "dealer_buster")
 # Version 4 stopped saving the bankroll: it lives in the casino bank now
 # (casino/bank.py). A `bankroll` found in an older file is likewise carried
 # along until the bank exists (see legacy bankroll below).
-STATE_SCHEMA_VERSION = 4
+# Version 5 (v1.1.3) has four betting spots, numbered from first base (see
+# engine.NUM_SPOTS): a spot with a wager is one the player is playing, so
+# `rules.num_hands` no longer picks them. Older files' three spots move over
+# in migrate_spots().
+STATE_SCHEMA_VERSION = 5
+NUM_SPOTS = 4
+# Where an older file's three spots sit at the four-spot table. They were
+# 0 = the middle, 1 = the left, 2 = the right, and the first `num_hands` of
+# them were played; on the new table those three keep their places on screen
+# -- left, middle, right -- as spots 2, 1 and 0 (first base on the right).
+OLD_SPOT_TO_NEW = {0: 1, 1: 2, 2: 0}
 
 State = Tuple[Rules, List[float], List[Dict[str, float]]]
 
@@ -45,11 +55,35 @@ def take_load_warning() -> Optional[str]:
 
 
 def _default_wagers(default_bet: float) -> List[float]:
-    return [default_bet, 0.0, 0.0]
+    return [default_bet] + [0.0] * (NUM_SPOTS - 1)
 
 
 def _default_side_bet_wagers() -> List[Dict[str, float]]:
-    return [{key: 0.0 for key in SIDE_BET_KEYS} for _ in range(3)]
+    return [{key: 0.0 for key in SIDE_BET_KEYS} for _ in range(NUM_SPOTS)]
+
+
+def migrate_spots(wagers: List[float], side_bet_wagers: List[Dict[str, float]],
+                  num_hands: int) -> Tuple[List[float], List[Dict[str, float]]]:
+    """An older (three-spot) file's wagers on the four-spot table: the spots
+    it played (its first `num_hands`) move to their new places
+    (OLD_SPOT_TO_NEW); the ones it left out of play are dropped, now that a
+    wager is what puts a spot in play. Should that leave a gap, only the
+    spots up to it (from first base) are kept."""
+    new_wagers = [0.0] * NUM_SPOTS
+    new_side = [{key: 0.0 for key in SIDE_BET_KEYS} for _ in range(NUM_SPOTS)]
+    for old in range(min(max(num_hands, 1), 3, len(wagers))):
+        if wagers[old] > 0:
+            new = OLD_SPOT_TO_NEW[old]
+            new_wagers[new] = wagers[old]
+            new_side[new] = dict(side_bet_wagers[old])
+    taken = [i for i, w in enumerate(new_wagers) if w > 0]
+    for a, b in zip(taken, taken[1:]):
+        if b - a > 1:
+            for gone in taken[taken.index(b):]:
+                new_wagers[gone] = 0.0
+                new_side[gone] = {key: 0.0 for key in SIDE_BET_KEYS}
+            break
+    return new_wagers, new_side
 
 
 def _default_state() -> State:
@@ -117,21 +151,25 @@ def read_state_file(path: Path) -> State:
     whether that's fatal (a backup restore) or just falls back to defaults
     (load_state)."""
     data = json.loads(path.read_text(encoding="utf8"))
-    # data["schema_version"] (absent = 1) needs no migration yet: version 2
-    # only added the key itself, and the parts versions 3 and 4 moved out
-    # (stats, bankroll) are read separately -- read_legacy_stats/
-    # read_legacy_bankroll. Future format changes upgrade `data` here, before
-    # anything below reads it.
+    # data["schema_version"] (absent = 1): version 2 only added the key
+    # itself, and the parts versions 3 and 4 moved out (stats, bankroll) are
+    # read separately -- read_legacy_stats/read_legacy_bankroll. Version 5's
+    # four spots are moved into below.
     rules = Rules.from_dict(data.get("rules", {})) if data.get("rules") else Rules()
+    version = data.get("schema_version", 1)
+    spots = NUM_SPOTS if version >= 5 else 3
 
     wagers = data.get("wagers")
-    wagers = [float(w) for w in wagers] if wagers and len(wagers) == 3 else _default_wagers(rules.default_bet)
-
     raw_sb = data.get("side_bet_wagers")
-    if raw_sb and len(raw_sb) == 3:
+    if not (wagers and len(wagers) == spots):
+        return rules, _default_wagers(rules.default_bet), _default_side_bet_wagers()
+    wagers = [float(w) for w in wagers]
+    if raw_sb and len(raw_sb) == spots:
         side_bet_wagers = [{key: float(d.get(key, 0.0)) for key in SIDE_BET_KEYS} for d in raw_sb]
     else:
-        side_bet_wagers = _default_side_bet_wagers()
+        side_bet_wagers = [{key: 0.0 for key in SIDE_BET_KEYS} for _ in range(spots)]
+    if version < 5:
+        wagers, side_bet_wagers = migrate_spots(wagers, side_bet_wagers, rules.num_hands)
 
     return rules, wagers, side_bet_wagers
 

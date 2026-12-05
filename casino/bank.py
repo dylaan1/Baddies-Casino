@@ -12,6 +12,19 @@ withdrawals -- money the player moves in or out themselves -- are also listed
 one by one in `transactions`; a game's winnings are kept as one running total
 per game (a line per hand would bury the deposits).
 
+Part of the balance can be out at the tables. A game the player sits down at
+takes a session buy-in -- chips -- from the bank, and holds a "seat" here
+until they leave: what was bought in, and what the chips are worth now,
+brought up to date each time the game saves. The player's Total Bankroll is
+what isn't at a table:
+
+    bankroll = balance - sum(seat balances)
+
+so buying in and cashing out move money between the two without changing
+the balance; only winnings (and deposits/withdrawals) do. A seat whose game
+is no longer running -- killed, or the computer lost power -- is cashed out
+the next time the bank is opened, at its last saved balance.
+
 Every change is written straight away, atomically (a temp file renamed into
 place), under a lock -- and each one re-reads the file first and applies just
 its own change, so two programs sharing the bank (the same game open in two
@@ -38,7 +51,7 @@ except ImportError:  # pragma: no cover - Windows has no flock; each write is st
 
 CASINO_DIR = Path.home() / ".baddies-casino"
 BANK_PATH = CASINO_DIR / "bank.json"
-BANK_SCHEMA_VERSION = 1
+BANK_SCHEMA_VERSION = 2  # 2: seats (session buy-ins at the tables)
 DEFAULT_OPENING_DEPOSIT = 10_000.0
 
 _READ_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OSError)
@@ -67,16 +80,49 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _process_alive(pid) -> bool:
+    """True if a process with this id is running (on this computer)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # someone else's process -- running, at least
+    except OSError:
+        return False
+    return True
+
+
+def new_seat_id() -> str:
+    """A seat id no other game will pick: this process, and the moment."""
+    return f"{os.getpid()}-{time.time_ns()}"
+
+
 class Bank:
     def __init__(self, path: Path = BANK_PATH):
         self.path = path
         self.deposited = 0.0
         self.withdrawn = 0.0
         self.game_winnings: Dict[str, float] = {}
-        # Deposits and withdrawals in the order they happened, oldest first:
-        # {"at", "kind" ("opening" | "deposit" | "withdrawal"), "amount"
-        # (signed: + in, - out), "balance" (after it), "note"}.
+        # Deposits, withdrawals, buy-ins and cash-outs in the order they
+        # happened, oldest first: {"at", "kind" ("opening" | "deposit" |
+        # "withdrawal" | "buyin" | "cashout"), "amount" (signed: + into the
+        # Total Bankroll, - out of it), "balance" (the Total Bankroll after
+        # it), "note"}.
         self.transactions: List[Dict] = []
+        # The games being played right now, by seat id: {"game" (its bank
+        # key), "name", "pid", "opened_at", "buy_in" (all bought in so far),
+        # "balance" (the chips' worth as of the game's last save), "chips",
+        # "change"}.
+        self.seats: Dict[str, Dict] = {}
         self.error: Optional[str] = None  # the most recent failed write, if any
         # Changes made but not yet written (a write failed), oldest first:
         # applied again, after re-reading the file, by the next write.
@@ -94,6 +140,16 @@ class Bank:
         return sum(self.game_winnings.values())
 
     @property
+    def at_tables(self) -> float:
+        """What the seats' chips are worth, all together."""
+        return sum(float(seat.get("balance", 0.0)) for seat in self.seats.values())
+
+    @property
+    def bankroll(self) -> float:
+        """The Total Bankroll: everything but what's out at the tables."""
+        return self.balance - self.at_tables
+
+    @property
     def on_disk(self) -> bool:
         """True once the bank's file exists and the last write to it worked."""
         return self.error is None and self.path.exists()
@@ -108,11 +164,29 @@ class Bank:
         bank = cls(path or BANK_PATH)
         with bank._locked():
             if bank.path.exists() and bank._read_or_set_aside():
+                if bank._close_abandoned_seats():
+                    bank._write()
                 return bank
             start = opening() if opening is not None else Opening()
             bank._apply_opening(start)
             bank._write()
         return bank
+
+    def _close_abandoned_seats(self) -> int:
+        """Cash out every seat whose game isn't running any more (on this
+        computer) at its last saved balance; returns how many."""
+        closed = 0
+        for seat_id, seat in list(self.seats.items()):
+            if _process_alive(seat.get("pid")):
+                continue
+            self._cash_out(seat_id, f"{seat.get('name') or seat.get('game')}: cashed out (the game closed without leaving the table)")
+            closed += 1
+        if closed:
+            self.warning = (
+                f"{closed} table session{'s' if closed != 1 else ''} ended without cashing out -- "
+                "the chips (as of the last saved hand) are back in the bankroll."
+            )
+        return closed
 
     def _apply_opening(self, start: Opening) -> None:
         self.deposited = max(start.deposit, 0.0)
@@ -143,7 +217,7 @@ class Bank:
             else:
                 self.withdrawn -= amount
             kind = "deposit" if amount > 0 else "withdrawal"
-            self.transactions.append({"at": at, "kind": kind, "amount": amount, "balance": self.balance, "note": note})
+            self.transactions.append({"at": at, "kind": kind, "amount": amount, "balance": self.bankroll, "note": note})
 
         return self._update(change)
 
@@ -156,6 +230,66 @@ class Bank:
             self.game_winnings[game] = self.game_winnings.get(game, 0.0) + amount
 
         return self._update(change)
+
+    # ---- seats: buying in and cashing out ----
+
+    def buy_in(self, seat_id: str, game: str, name: str, amount: float, chips: Optional[Dict[str, int]] = None,
+               change: float = 0.0, note: Optional[str] = None) -> bool:
+        """Move `amount` from the Total Bankroll to a seat at `game` (opening
+        the seat the first time). The caller checks the bankroll covers it.
+        `chips` and `change` are the seat's whole stack after the buy-in."""
+        at = _now()
+        pid = os.getpid()
+
+        def apply() -> None:
+            seat = self.seats.get(seat_id)
+            if seat is None:
+                seat = self.seats[seat_id] = {"game": game, "name": name, "pid": pid, "opened_at": at,
+                                              "buy_in": 0.0, "balance": 0.0, "chips": {}, "change": 0.0}
+            seat["buy_in"] = float(seat.get("buy_in", 0.0)) + amount
+            seat["balance"] = float(seat.get("balance", 0.0)) + amount
+            if chips is not None:
+                seat["chips"] = {k: int(n) for k, n in chips.items() if n}
+                seat["change"] = change
+            self.transactions.append({"at": at, "kind": "buyin", "amount": -amount, "balance": self.bankroll,
+                                      "note": note or f"{name}: buy-in"})
+
+        return self._update(apply)
+
+    def settle_seat(self, seat_id: str, game: str, won: float, balance: float,
+                    chips: Optional[Dict[str, int]] = None, change: float = 0.0) -> bool:
+        """A game's save: add what it won (or lost) since the last one to its
+        running total, and note what the seat's chips are worth now -- in
+        one write, so the bankroll never shows the result twice or not at all."""
+
+        def apply() -> None:
+            if won:
+                self.game_winnings[game] = self.game_winnings.get(game, 0.0) + won
+            seat = self.seats.get(seat_id)
+            if seat is not None:
+                seat["balance"] = balance
+                if chips is not None:
+                    seat["chips"] = {k: int(n) for k, n in chips.items() if n}
+                    seat["change"] = change
+
+        return self._update(apply)
+
+    def cash_out(self, seat_id: str, note: Optional[str] = None) -> bool:
+        """Close a seat: its chips' worth (as last saved -- settle_seat
+        first) goes back into the Total Bankroll."""
+        return self._update(lambda: self._cash_out(seat_id, note))
+
+    def _cash_out(self, seat_id: str, note: Optional[str]) -> None:
+        seat = self.seats.pop(seat_id, None)
+        if seat is None:
+            return
+        amount = float(seat.get("balance", 0.0))
+        name = seat.get("name") or seat.get("game") or "Table"
+        self.transactions.append({"at": _now(), "kind": "cashout", "amount": amount, "balance": self.bankroll,
+                                  "note": note or f"{name}: cash-out"})
+
+    def seat(self, seat_id: str) -> Optional[Dict]:
+        return self.seats.get(seat_id)
 
     def _update(self, change: Callable[[], None]) -> bool:
         with self._locked():
@@ -179,7 +313,9 @@ class Bank:
             "balance": self.balance,  # for reading the file by eye -- always recomputed from the figures below
             "deposited": self.deposited,
             "withdrawn": self.withdrawn,
+            "bankroll": self.bankroll,  # (also for reading by eye) the balance less what's at the tables
             "game_winnings": dict(self.game_winnings),
+            "seats": {seat_id: dict(seat) for seat_id, seat in self.seats.items()},
             "transactions": list(self.transactions),
         }
 
@@ -188,7 +324,11 @@ class Bank:
         deposited, withdrawn = float(data["deposited"]), float(data["withdrawn"])
         winnings = {str(game): float(won) for game, won in data["game_winnings"].items()}
         transactions = [dict(t) for t in data.get("transactions", [])]
+        seats = {str(seat_id): dict(seat) for seat_id, seat in (data.get("seats") or {}).items()}
+        for seat in seats.values():
+            seat["balance"] = float(seat.get("balance", 0.0))
         self.deposited, self.withdrawn, self.game_winnings, self.transactions = deposited, withdrawn, winnings, transactions
+        self.seats = seats
 
     def _read_or_set_aside(self) -> bool:
         """Read the file into this bank; if it can't be read, rename it aside

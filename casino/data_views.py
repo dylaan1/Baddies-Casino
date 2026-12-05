@@ -19,13 +19,17 @@ from .records import DealerRecord, DealerTable, PLHistory, RecordsError, Session
 
 SESSION_COLUMNS = (  # heading, width, right-aligned
     ("Started", 16, False),
+    ("Game", 17, False),
     ("Length", 8, True),
     ("Rounds", 6, True),
     ("Hands", 6, True),
-    ("W-L-P", 12, True),
+    ("W-L-P-X", 15, True),
+    ("Buy-in", 11, True),
+    ("Cash-out", 11, True),
     ("Wagered", 13, True),
     ("Main P/L", 13, True),
     ("Side P/L", 12, True),
+    ("Tips", 11, True),  # the dealer's bets (blackjack's), what they cost
     ("Total P/L", 13, True),
     ("EV", 8, True),
 )
@@ -34,10 +38,11 @@ DEALER_COLUMNS = (  # heading, width, right-aligned
     ("Sessions", 8, True),
     ("Rounds", 7, True),
     ("Hands", 7, True),
-    ("W-L-P", 14, True),
+    ("W-L-P-X", 17, True),
     ("Wagered", 13, True),
     ("Main P/L", 13, True),
     ("Side P/L", 12, True),
+    ("Tips", 11, True),
     ("Total P/L", 13, True),
     ("EV", 8, True),
 )
@@ -79,16 +84,29 @@ def session_header() -> str:
     return _row([heading for heading, _, _ in SESSION_COLUMNS])
 
 
+def wlpx(won: int, lost: int, pushed: int, surrendered: int) -> str:
+    """Won-lost-pushed-surrendered."""
+    return f"{won}-{lost}-{pushed}-{surrendered}"
+
+
+def _money_or_dash(amount: Optional[float]) -> str:
+    return "-" if amount is None else money(amount)
+
+
 def session_row(r: SessionRecord) -> str:
     return _row([
         local_time(r.started_at),
+        r.game[:17],
         session_length(r),
         f"{r.rounds:,}",
         f"{r.hands:,}",
-        f"{r.won}-{r.lost}-{r.pushed}",
+        wlpx(r.won, r.lost, r.pushed, r.surrendered),
+        _money_or_dash(r.buy_in),
+        _money_or_dash(r.cash_out),
         money(r.wagered),
         signed(r.main_pl),
         signed(r.side_pl),
+        signed(r.dealer_bet_pl),
         signed(r.total_pl),
         percent(r.ev),
     ])
@@ -115,10 +133,11 @@ def dealer_row(d: DealerRecord) -> str:
         f"{d.sessions:,}",
         f"{d.rounds:,}",
         f"{d.hands:,}",
-        f"{d.won}-{d.lost}-{d.pushed}",
+        wlpx(d.won, d.lost, d.pushed, d.surrendered),
         money(d.wagered),
         signed(d.main_pl),
         signed(d.side_pl),
+        signed(d.dealer_bet_pl),
         signed(d.total_pl),
         percent(d.ev),
     ], DEALER_COLUMNS)
@@ -147,14 +166,18 @@ def unrecorded_note(table: DealerTable) -> str:
 def session_detail(r: SessionRecord) -> List[Tuple[str, str]]:
     end = local_time(r.ended_at) if r.ended_at else "still playing"
     return [
+        ("Game", r.game),
         ("Started", local_time(r.started_at)),
         ("Ended", f"{end}  ({session_length(r)})" if r.ended_at else end),
         ("Rounds", f"{r.rounds:,}"),
         ("Hands", f"{r.hands:,}"),
-        ("Won / lost / pushed", f"{r.won} / {r.lost} / {r.pushed}"),
+        ("Bought in", _money_or_dash(r.buy_in)),
+        ("Cashed out", "-" if r.cash_out is None else (money(r.cash_out) if r.ended_at else f"{money(r.cash_out)} so far")),
+        ("Won / lost / pushed / surrendered", f"{r.won} / {r.lost} / {r.pushed} / {r.surrendered}"),
         ("Wagered (main bets)", money(r.wagered)),
         ("Main P/L", signed(r.main_pl)),
         ("Side-bet P/L", signed(r.side_pl)),
+        ("Dealer Tips", signed(r.dealer_bet_pl)),
         ("Total P/L", signed(r.total_pl)),
         ("EV (main bets)", percent(r.ev)),
         ("", ""),
@@ -229,7 +252,7 @@ def _message_window(win, floor, title: str, lines: List[str], backdrop: Callable
 def _full_window(win, floor, title: str) -> Tuple[int, int, int, int]:
     """Clear the screen down to the marquee and frame a full window; returns
     its inside (y, x, height, width)."""
-    win.erase()
+    tui.clear(win)
     y, x, h, w = tui.window_rect(win)
     tui.box(win, y, x, h, w, title, tui.color(tui.FOCUS) | curses.A_BOLD)
     return y + 1, x + 2, h - 2, w - 4

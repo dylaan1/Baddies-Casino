@@ -30,6 +30,8 @@ from .sidebets import (
     star21_table_key,
 )
 from .stats import Stats
+from casino import chips as chips_m
+from casino.chips import Rack
 
 if TYPE_CHECKING:  # pragma: no cover
     from casino.bank import Bank
@@ -37,6 +39,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .history import HistoryDB
 
 BANK_GAME_KEY = "blackjack"  # this game's entry in the casino bank's game_winnings (see blackjack/bank.py)
+from .history import GAME_NAME  # noqa: E402 -- "Classic Blackjack", as the floor, the bank and the session log call it
 
 OUTCOME_LABELS = {
     "player_win": "Win",
@@ -48,23 +51,38 @@ OUTCOME_LABELS = {
 SIDE_BET_KEYS = ("power_poker", "star21", "dealer_buster")
 SIDE_BET_LABELS = {"power_poker": "Power Poker", "star21": "Star 21", "dealer_buster": "Dealer Buster"}
 
-# Spot index -> its on-screen column slot (0=left, 1=middle, 2=right). Spot 0
-# ("Hand #1") sits front-and-center under the dealer since it's the one spot
-# that's always in play; spots 1 and 2 ("Hand #2"/"#3") fill outward to the
-# left and right as more hands are added. This mapping is its own inverse
-# (slot -> spot uses the same array), which is what lets the UI's left/right
-# arrow-key wager-grid navigation just run it both ways.
-SPOT_SCREEN_ORDER = [1, 0, 2]
+# The table's betting spots, numbered the way the dealer deals them: spot 0
+# is "first base", on the dealer's left -- the players' right, so the
+# screen's right -- and the last spot is "third base", at the far left. A
+# spot with a main wager on it is in play. The player can take up to
+# MAX_HANDS spots (SINGLE_DECK_MAX_HANDS on a single deck), side by side:
+# any open spot to start with, then only one next to a spot already taken.
+# Dealing, the early-surrender/insurance prompts and play all go spot 0
+# onward -- the dealer's left to right, as at a real table.
+NUM_SPOTS = 4
+MAX_HANDS = 3
+# Spot index -> its on-screen column slot (0 = the left). Its own inverse
+# (slot -> spot is the same array), which lets the UI's left/right wager-
+# grid navigation run it both ways.
+SPOT_SCREEN_ORDER = [3, 2, 1, 0]
+# The smallest dealer's bet (see Spot.dealer_bet); the most is the spot's own bet.
+DEALER_BET_MIN = 1.0
 
 
-def table_order(num_hands: int) -> List[int]:
-    """Spot indices in traditional real-table order: rightmost active
-    screen position first, working left -- mirrors SPOT_SCREEN_ORDER's
-    spot->screen mapping. This is the single order that dealing, the
-    early-surrender/insurance prompts, and the player's turn all follow,
-    so cards, decisions, and play always proceed the same direction
-    around the table."""
-    return sorted(range(num_hands), key=lambda i: -SPOT_SCREEN_ORDER[i])
+def taken_spots(wagers: List[float]) -> List[int]:
+    """The spots with a main wager on them, in dealing order."""
+    return [i for i, w in enumerate(wagers) if w > 0]
+
+
+def side_by_side(spots: List[int]) -> bool:
+    """True if `spots` (in order) are neighbors, with no open spot between."""
+    return all(b - a == 1 for a, b in zip(spots, spots[1:]))
+
+
+def fit_spots(values: Optional[list], blank) -> list:
+    """`values` padded (with copies of `blank`) or cut to NUM_SPOTS."""
+    values = list(values or [])[:NUM_SPOTS]
+    return values + [copy.deepcopy(blank) for _ in range(NUM_SPOTS - len(values))]
 
 
 def initial_deal_sequence(order: List[int]) -> List[Optional[int]]:
@@ -114,35 +132,63 @@ class ActiveTableRules:
 
 
 class InsufficientFundsError(Exception):
-    def __init__(self, needed: float, available: float):
-        super().__init__(f"Need ${needed:,.2f} but only ${available:,.2f} available")
+    def __init__(self, needed: float, available: float, chips: bool = False):
+        if chips:
+            super().__init__(
+                f"Need {chips_m.money(needed)} in chips but only have {chips_m.money(available)} -- "
+                "'buyin' for more (e.g. buyin 500)"
+            )
+        else:
+            super().__init__(f"Need ${needed:,.2f} but only ${available:,.2f} available")
         self.needed = needed
         self.available = available
 
 
 class NoWagerError(Exception):
-    def __init__(self, hand_index: int):
-        super().__init__(f"Set a wager for Hand {hand_index + 1} before dealing.")
-        self.hand_index = hand_index
+    def __init__(self):
+        super().__init__("Put a bet on a spot to deal.")
 
 
 class BelowMinimumWagerError(Exception):
-    def __init__(self, hand_index: int, wager: float, table_min: float):
-        super().__init__(
-            f"Hand {hand_index + 1}'s wager (${wager:,.2f}) is below the table minimum (${table_min:,.2f})."
-        )
-        self.hand_index = hand_index
+    def __init__(self, spot: int, wager: float, table_min: float):
+        super().__init__(f"A ${wager:,.2f} bet is below the table minimum (${table_min:,.2f}).")
+        self.spot = spot
 
 
 @dataclass
 class Spot:
-    """One of the 1-3 hands the player chose to play this round (pre-split)."""
+    """A spot the player is playing this round (pre-split): `index` is
+    which of the table's NUM_SPOTS it is."""
 
     index: int
     hands: List[Hand] = field(default_factory=list)
     insurance_wager: float = 0.0
     side_bet_wagers: Dict[str, float] = field(default_factory=dict)
     side_bet_snapshot: List[Card] = field(default_factory=list)
+    # The dealer's bet: a tip the player bets for the dealer, placed on the
+    # spot before the deal. It rides on the hand (Hand.dealer_bet), and on
+    # every hand the spot becomes: a split hand gets a tip of this size too,
+    # and a double doubles the hand's -- each only if the Session Balance
+    # covers it on top of the split or double, which goes ahead either way.
+    # Each goes whichever way its hand goes: on a win the dealer takes it and
+    # its winnings, on a loss the house keeps it, and on a push it comes back
+    # to the player -- so all it ever costs the player is the tip itself.
+    dealer_bet: float = 0.0
+
+    @property
+    def dealer_bets_total(self) -> float:
+        """Everything bet for the dealer on this spot's hands."""
+        return sum(h.dealer_bet for h in self.hands)
+
+    @property
+    def dealer_take_total(self) -> float:
+        """What the dealer took from this spot's hands that won."""
+        return sum(h.dealer_take for h in self.hands)
+
+    @property
+    def dealer_returned_total(self) -> float:
+        """The dealer's bets handed back to the player on this spot's pushes."""
+        return sum(h.dealer_bet for h in self.hands if h.dealer_bet_outcome == "push")
 
 
 @dataclass
@@ -176,18 +222,37 @@ class GameSession:
         side_bet_wagers: Optional[List[Dict[str, float]]] = None,
         history: Optional["HistoryDB"] = None,
         bank: Optional["Bank"] = None,
+        rack: Optional[Rack] = None,
+        seat: Optional[str] = None,
     ):
         self.history = history
         self.rules = rules
+        # Chips (see casino/chips.py): the game played from a session buy-in.
+        # With a rack, the "bankroll" below is the Session Balance -- what the
+        # chips in front of the player are worth -- wagers are made of those
+        # chips and the dealer pays in chips; the player's Total Bankroll stays
+        # in the casino bank, under `seat` there, until they cash out. Without
+        # one (tests, tools) the bankroll is just a number, as it always was.
+        self.rack = rack
+        self.seat = seat
+        # The Total Bankroll when there's a rack but no bank to keep it.
+        self._reserve = 0.0
+        # What this history session has bought in: the chips it started with
+        # (a new buy-in, or the stack carried over by 'newsession') plus every
+        # 'buyin' since.
+        self.session_buy_in = rack.value if rack is not None else 0.0
+        # The dealer's most recent change-making (a bigger chip broken to
+        # make a bet), for the screen to say so -- (chip broken, chips back).
+        self.change_made: List[Tuple[str, Dict[str, int]]] = []
         # The bankroll the table plays from. It starts as the casino bank's
         # balance (see blackjack/bank.py) and the game works on it directly
         # -- wagers come off it, payouts go onto it -- while the bank is told
         # what changed: money the player moves themselves at once (deposit),
         # the table's result as each round is saved (sync_bank). Without a
         # bank (tests, tools) it's just a number.
-        self.bankroll = bankroll
+        self._cash = bankroll
         self.bank = bank
-        self._bank_synced = bankroll  # the bankroll as of the last thing the bank was told
+        self._bank_synced = self.bankroll  # the bankroll as of the last thing the bank was told
         # Nothing in the game counts stats: the history database does, and
         # replaces this snapshot (HistoryDB._refresh_stats) whenever a
         # session starts, a shoe is cut, or a round is recorded. Without a
@@ -204,16 +269,23 @@ class GameSession:
         self.dealer: Optional[str] = None
         self.dealer_announced = True
         self._session_shoes = 0
+        # Each spot's main wager (0: an open spot) and side bets -- see
+        # NUM_SPOTS. They stay put from round to round until changed. (No
+        # wagers given: the usual bet on first base.)
+        self.wagers: List[float] = fit_spots(
+            [float(w) for w in wagers] if wagers is not None else [rules.default_bet], 0.0)
+        self.side_bet_wagers: List[Dict[str, float]] = fit_spots(
+            [{key: float(d.get(key, 0.0)) for key in SIDE_BET_KEYS} for d in side_bet_wagers or []],
+            {key: 0.0 for key in SIDE_BET_KEYS})
+        # Each spot's dealer's bet for the next round (see Spot.dealer_bet):
+        # unlike the wagers, it's for one round -- cleared once it's dealt --
+        # and never saved.
+        self.dealer_bets: List[float] = [0.0] * NUM_SPOTS
+        self.rules.num_hands = max(1, len(taken_spots(self.wagers)))
         self.shoe = self._new_shoe()
         self.dealer_announced = True
         self._enforce_sidebet_deck_gate()
         self.active_rules = ActiveTableRules(rules.blackjack_payout, rules.hit_soft_17)
-        self.wagers: List[float] = list(wagers) if wagers else [rules.default_bet, 0.0, 0.0]
-        self.side_bet_wagers: List[Dict[str, float]] = (
-            [dict(d) for d in side_bet_wagers]
-            if side_bet_wagers
-            else [{key: 0.0 for key in SIDE_BET_KEYS} for _ in range(3)]
-        )
         # How the player asked to leave the table, once they have: "floor"
         # ('exit': back to the casino floor) or "quit" (close Baddie's
         # Casino). Either one ends the game loop, saving first.
@@ -253,35 +325,135 @@ class GameSession:
             or self.rules.hit_soft_17 != self.active_rules.hit_soft_17
         )
 
-    def adjust_bankroll(self, amount: float) -> None:
-        """Money won or lost at the table (a wager placed, a payout)."""
-        self.bankroll += amount
+    @property
+    def bankroll(self) -> float:
+        """What the player is playing with: the Session Balance -- the chips'
+        worth, loose change included -- when playing with chips."""
+        return self.rack.value if self.rack is not None else self._cash
+
+    @bankroll.setter
+    def bankroll(self, amount: float) -> None:
+        if self.rack is None:
+            self._cash = amount
+            return
+        difference = amount - self.rack.value
+        if difference > 0:
+            self.rack.pay(difference)
+        elif difference < 0:
+            self.rack.take(-difference)
+
+    @property
+    def total_bankroll(self) -> float:
+        """The Total Bankroll: what's in the casino bank, not at this table
+        (with chips); without chips, the bankroll itself."""
+        if self.rack is None:
+            return self.bankroll
+        return self.bank.bankroll if self.bank is not None else self._reserve
+
+    def adjust_bankroll(self, amount: float, size: Optional[float] = None) -> None:
+        """Money won or lost at the table (a wager placed, a payout). With
+        chips, a wager comes off the rack in chips -- the dealer making change
+        if it has to (noted in change_made) -- and a payout goes on in chips
+        no bigger than the bet it's for (`size`)."""
+        if self.rack is None:
+            self._cash += amount
+        elif amount < 0:
+            broke = self.rack.take(-amount)
+            if broke is not None:
+                self.change_made.append(broke)
+        elif amount > 0:
+            self.rack.pay(amount, size)
 
     def deposit(self, amount: float, note: str) -> None:
         """Money the player moves in (amount > 0) or out (< 0) of the bankroll
         themselves ('bank add', 'bank N', 'bank reset'), rather than a result
         at the table. The bank records it as a deposit or withdrawal, after
         first catching up on the table's results, so the balance it notes
-        beside it is the bankroll's."""
+        beside it is the bankroll's. With chips it's the Total Bankroll that
+        moves -- the chips on the table stay as they are."""
+        if self.rack is not None:
+            if self.bank is not None:
+                self.bank.transfer(amount, note)
+            else:
+                self._reserve += amount
+            return
         self.sync_bank()
-        self.bankroll += amount
+        self._cash += amount
         self._bank_synced += amount
         if self.bank is not None:
             self.bank.transfer(amount, note)
 
     def set_bankroll(self, amount: float, note: str = "Blackjack: bank N") -> None:
-        self.deposit(amount - self.bankroll, note)
+        self.deposit(amount - self.total_bankroll, note)
 
     def sync_bank(self) -> None:
         """Tell the bank what the table has won or lost since it last heard
-        -- called whenever the game saves (a round settled, quitting)."""
+        -- called whenever the game saves (a round settled, quitting) -- and,
+        with chips, what the seat's chips are worth now."""
         won = self.bankroll - self._bank_synced
-        if self.bank is not None and won:
-            self.bank.record_winnings(BANK_GAME_KEY, won)
+        if self.bank is not None:
+            if self.rack is not None and self.seat is not None:
+                chips, change = self.rack.snapshot()
+                if won or self.bank.seat(self.seat) is not None:
+                    self.bank.settle_seat(self.seat, BANK_GAME_KEY, won, self.bankroll, chips, change)
+            elif won:
+                self.bank.record_winnings(BANK_GAME_KEY, won)
         self._bank_synced = self.bankroll
 
     def can_afford(self, amount: float) -> bool:
+        if self.rack is not None:
+            return self.rack.can_cover(amount)
         return self.bankroll >= amount
+
+    # ---- chips: buying in, coloring up, cashing out ----
+
+    def buy_in(self, stack: Dict[str, int], note: Optional[str] = None) -> Optional[str]:
+        """Chips from the Total Bankroll ('buyin', or the buy-in at launch
+        once seated): `stack` goes onto the rack and its worth off the Total
+        Bankroll. Returns an error string, or None."""
+        if self.rack is None:
+            return "This table isn't playing with chips."
+        amount = chips_m.value(stack)
+        if amount <= 0:
+            return "Name an amount or some chips to buy in for."
+        if amount > self.total_bankroll + 1e-9:
+            return (f"Buy-in {chips_m.money(amount)} is more than your Total Bankroll "
+                    f"({chips_m.money(self.total_bankroll)}).")
+        self.sync_bank()
+        self.rack.add(stack)
+        self._bank_synced += amount
+        self.session_buy_in += amount
+        if self.bank is not None and self.seat is not None:
+            chips, change = self.rack.snapshot()
+            self.bank.buy_in(self.seat, BANK_GAME_KEY, GAME_NAME, amount, chips, change, note)
+        else:
+            self._reserve -= amount
+        if self.history is not None:
+            self.history.note_buy_in(self)
+        return None
+
+    def color_up(self, give: Dict[str, int], target: str, target_count: Optional[int] = None) -> str:
+        """'colorup': trade smaller chips for bigger ones -- the Session
+        Balance doesn't change. Returns what happened; raises ChipError."""
+        if self.rack is None:
+            raise chips_m.ChipError("This table isn't playing with chips.")
+        n = self.rack.color_up(give, target, target_count)
+        self.sync_bank()  # (no winnings -- just the seat's chips)
+        return f"Colored up {chips_m.describe(give)} for {n} {target} ({chips_m.money(n * chips_m.BY_KEY[target].value)})."
+
+    def cash_out(self, note: Optional[str] = None) -> float:
+        """Leave the table: the chips' worth goes back to the Total Bankroll.
+        Returns how much. Saves first (sync_bank)."""
+        if self.rack is None:
+            return 0.0
+        self.sync_bank()
+        amount = self.rack.value
+        if self.bank is not None and self.seat is not None:
+            self.bank.cash_out(self.seat, note)
+        else:
+            self._reserve += amount
+        self.seat = None
+        return amount
 
     def request_quit(self) -> None:
         """'quit': save and close Baddie's Casino entirely."""
@@ -322,11 +494,13 @@ class GameSession:
 
     def _new_shoe(self) -> Shoe:
         """A freshly shuffled shoe for the current rules, with the deck-size
-        limits applied: on a single deck, hands above the maximum are cut back
-        to it (whatever set them -- an older save, or a 3-hand game about to
-        switch to one deck)."""
+        limits applied: on a single deck, spots past the maximum are given up
+        -- the ones furthest from first base (a 3-hand game about to switch
+        to one deck)."""
         if self.rules.num_decks == 1:
-            self.rules.num_hands = min(self.rules.num_hands, SINGLE_DECK_MAX_HANDS)
+            for spot in taken_spots(self.wagers)[SINGLE_DECK_MAX_HANDS:]:
+                self._open_spot(spot)
+            self._hands_changed(cut_shoe=False)
         self.shoe_number += 1
         self._session_shoes += 1
         if (self._session_shoes - 1) % SHOES_PER_DEALER == 0:
@@ -359,15 +533,36 @@ class GameSession:
         limit = self.rules.rsa_max_hands
         return min(limit, SINGLE_DECK_MAX_SPLIT_HANDS) if self.shoe.num_decks == 1 else limit
 
-    def try_set_num_hands(self, n: int) -> Optional[str]:
-        """Set how many hands are played per round. Returns an error string,
-        or None on success. A single-deck shoe allows at most SINGLE_DECK_MAX_
-        HANDS; within that it can be changed between any two rounds."""
-        if self.shoe.num_decks == 1 and n > SINGLE_DECK_MAX_HANDS:
-            return f"Single-deck games are limited to {SINGLE_DECK_MAX_HANDS} hands."
-        self.rules.num_hands = n
-        self.shoe.min_cards_left = self._min_cards_left(self.shoe.num_decks)  # more hands need more cards
+    def max_hands(self) -> int:
+        """Most spots the player can take at once: MAX_HANDS, or SINGLE_DECK_
+        MAX_HANDS while a single-deck shoe is in play."""
+        return SINGLE_DECK_MAX_HANDS if self.shoe.num_decks == 1 else MAX_HANDS
+
+    def spot_problem(self, wagers: Optional[List[float]] = None) -> Optional[str]:
+        """Why the spots taken in `wagers` (the table's own by default)
+        couldn't all be dealt -- too many, or not side by side -- else None."""
+        spots = taken_spots(self.wagers if wagers is None else wagers)
+        limit = self.max_hands()
+        if len(spots) > limit:
+            where = " on a single deck" if limit == SINGLE_DECK_MAX_HANDS else ""
+            return f"You can play up to {limit} spots at once{where}."
+        if not side_by_side(spots):
+            return "Your spots have to sit side by side."
         return None
+
+    def _open_spot(self, spot: int) -> None:
+        """Take the bets off a spot: its main wager, its side bets and its
+        dealer's bet (they only ride along with a hand)."""
+        self.wagers[spot] = 0.0
+        self.side_bet_wagers[spot] = {key: 0.0 for key in SIDE_BET_KEYS}
+        self.dealer_bets[spot] = 0.0
+
+    def _hands_changed(self, cut_shoe: bool = True) -> None:
+        """rules.num_hands follows the spots taken (the shoe is cut sooner for
+        more hands -- see rules.min_cards_to_deal)."""
+        self.rules.num_hands = max(1, len(taken_spots(self.wagers)))
+        if cut_shoe:
+            self.shoe.min_cards_left = self._min_cards_left(self.shoe.num_decks)
 
     def _cut_shoe(self, reason: str) -> None:
         """Retire the current shoe and cut a brand-new one -- the single
@@ -442,8 +637,11 @@ class GameSession:
         one before the new shoe is cut, so that shoe is logged under the
         session it actually belongs to; the session stats the panels show
         start over because the new session has no hands yet."""
-        if self.history is not None and self.history.end_session(self, reason):
-            self.history.start_session(self)  # (if the old one couldn't be closed -- database busy -- the log just carries on in it)
+        if self.history is None or self.history.end_session(self, reason):
+            # The new session starts with the chips carried over as its buy-in.
+            self.session_buy_in = self.bankroll if self.rack is not None else 0.0
+            if self.history is not None:
+                self.history.start_session(self)  # (if the old one couldn't be closed -- database busy -- the log just carries on in it)
         self._session_shoes = 0  # a new session: a new dealer with its first shoe
         self.reset_shoe(reason)
 
@@ -460,48 +658,93 @@ class GameSession:
         except HistoryError as exc:
             return str(exc)
         self.rules = rules
-        self.wagers = wagers
-        self.side_bet_wagers = side_bet_wagers
+        self.wagers = fit_spots(wagers, 0.0)
+        self.side_bet_wagers = fit_spots(side_bet_wagers, {key: 0.0 for key in SIDE_BET_KEYS})
+        self.dealer_bets = [0.0] * NUM_SPOTS
+        self._hands_changed(cut_shoe=False)
+        self.session_buy_in = self.bankroll if self.rack is not None else 0.0
         self.history.start_session(self)
         self._session_shoes = 0  # a new session: a new dealer with its first shoe
         self.reset_shoe("restore")
         return None
 
-    def try_set_wager(self, hand_index: int, amount: float) -> Optional[str]:
-        """Set the main wager for a hand slot. Returns an error string, or None on success.
+    def try_set_wager(self, spot: int, amount: float) -> Optional[str]:
+        """Set a spot's main wager. Returns an error string, or None on success.
 
-        0 is always allowed (it just means "no wager set yet" -- NoWagerError
-        catches that at deal time with its own message); any nonzero amount
-        must fall within [table_min, table_max].
-        """
+        A wager takes the spot -- an open one, if the player has no spot yet,
+        else one next to a spot they're playing, up to max_hands(). 0 gives
+        the spot up again (its side bets too), from either end of the
+        player's spots. Any other amount must fall within [table_min,
+        table_max]."""
         if amount < 0:
             return "Wager cannot be negative."
         if amount > self.rules.table_max:
             return f"Max Bet {self.rules.table_max:,.0f}"
         if 0 < amount < self.rules.table_min:
             return f"Min Bet {self.rules.table_min:,.0f}"
-        self.wagers[hand_index] = amount
+        if amount and self.rack is not None and not chips_m.makeable(amount):
+            return f"No chips make {chips_m.money(amount)} -- bets are whole dollars, or halves from $3.50 up."
+        after = list(self.wagers)
+        after[spot] = amount
+        spots = taken_spots(after)
+        if amount > 0 and self.wagers[spot] <= 0:
+            if len(spots) > self.max_hands():
+                return self.spot_problem(after)
+            if not side_by_side(spots):
+                return "Take a spot next to one you're playing: your spots sit side by side."
+        if amount <= 0 and self.wagers[spot] > 0 and not side_by_side(spots):
+            return "Give up a spot at either end first: your spots sit side by side."
+        if amount > 0:
+            self.wagers[spot] = amount
+            # The dealer's bet is never more than the spot's own.
+            self.dealer_bets[spot] = min(self.dealer_bets[spot], amount)
+        else:
+            self._open_spot(spot)
+        self._hands_changed()
         return None
 
-    def try_set_side_bet_wager(self, hand_index: int, key: str, amount: float) -> Optional[str]:
+    def try_set_dealer_bet(self, spot: int, amount: float) -> Optional[str]:
+        """Set a spot's dealer's bet (see Spot.dealer_bet): from $1 up to the
+        spot's own bet, in chips. Returns an error string, or None."""
+        if amount > 0 and self.wagers[spot] <= 0:
+            return "Bet on the spot first: the dealer's bet rides along with a hand."
+        if amount < 0:
+            return "Wager cannot be negative."
+        if 0 < amount < DEALER_BET_MIN:
+            return f"Min Bet {DEALER_BET_MIN:,.0f}"
+        if amount > self.wagers[spot]:
+            return "The dealer's bet can't be more than the spot's own bet."
+        if amount and self.rack is not None and not chips_m.makeable(amount):
+            return f"No chips make {chips_m.money(amount)} -- bets are whole dollars, or halves from $3.50 up."
+        self.dealer_bets[spot] = amount
+        return None
+
+    def try_set_side_bet_wager(self, spot: int, key: str, amount: float) -> Optional[str]:
         rule = getattr(self.rules, key)
         if not rule.enabled:
             return f"{SIDE_BET_LABELS[key]} is not enabled."
+        if amount > 0 and self.wagers[spot] <= 0:
+            return "Bet on the spot first: side bets ride along with a hand."
         if amount < 0:
             return "Wager cannot be negative."
         if amount > rule.max_bet:
             return f"Max Bet {rule.max_bet:,.0f}"
         if 0 < amount < rule.min_bet:
             return f"Min Bet {rule.min_bet:,.0f}"
-        self.side_bet_wagers[hand_index][key] = amount
+        if amount and self.rack is not None and not chips_m.makeable(amount):
+            return f"No chips make {chips_m.money(amount)} -- bets are whole dollars, or halves from $3.50 up."
+        self.side_bet_wagers[spot][key] = amount
         return None
 
 
 def try_start_round(session: GameSession) -> Tuple[Optional["Round"], Optional[str]]:
-    if session.shoe.num_decks == 1 and session.rules.num_hands > SINGLE_DECK_MAX_HANDS:
-        # Belt and braces: try_set_num_hands and the shoe cut already keep
-        # this true, but a round must never be dealt in violation of it.
-        return None, f"Single-deck games are limited to {SINGLE_DECK_MAX_HANDS} hands."
+    # Belt and braces: try_set_wager and the shoe cut already keep the spots
+    # taken within the rules, but a round must never be dealt against them.
+    if session.rules.num_hands != max(1, len(taken_spots(session.wagers))):
+        session._hands_changed()  # (the wagers were set some other way than try_set_wager)
+    problem = session.spot_problem()
+    if problem:
+        return None, problem
     try:
         return Round(session), None
     except (InsufficientFundsError, NoWagerError, BelowMinimumWagerError) as exc:
@@ -550,15 +793,17 @@ class Round:
         # round's own cards).
         self.count_base: Tuple[int, int] = (self.running_count_before, self.cards_dealt_before)
 
-        num_hands = self.rules.num_hands
+        # The spots with a bet on them, in dealing order (see NUM_SPOTS).
+        taken = taken_spots(session.wagers)
+        if not taken:
+            raise NoWagerError()
 
         per_hand_wager: List[float] = []
         per_hand_sidebets: List[Dict[str, float]] = []
+        per_hand_dealer_bet: List[float] = []
         total_needed = 0.0
-        for i in range(num_hands):
+        for i in taken:
             wager = session.wagers[i]
-            if wager <= 0:
-                raise NoWagerError(i)
             if wager < self.rules.table_min:
                 # Can happen if tablemin was raised after wagers were already
                 # (stickily) set from a previous round.
@@ -585,22 +830,30 @@ class Round:
                 sb[key] = amt
                 total_needed += amt
             per_hand_sidebets.append(sb)
+            dealer_bet = min(session.dealer_bets[i], wager)
+            per_hand_dealer_bet.append(dealer_bet)
+            total_needed += dealer_bet
 
         if not session.can_afford(total_needed):
-            raise InsufficientFundsError(total_needed, session.bankroll)
+            raise InsufficientFundsError(total_needed, session.bankroll, chips=session.rack is not None)
+        session.change_made.clear()
         session.adjust_bankroll(-total_needed)
+        # A dealer's bet is for one round: dealt, it's off the spot for the next.
+        for i in taken:
+            session.dealer_bets[i] = 0.0
 
         self.dealer_hand = Hand()
         self.spots: List[Spot] = [
-            Spot(index=i, hands=[Hand(bet=per_hand_wager[i])], side_bet_wagers=per_hand_sidebets[i])
-            for i in range(num_hands)
+            Spot(index=i, hands=[Hand(bet=wager, dealer_bet=tip)], side_bet_wagers=sb, dealer_bet=tip)
+            for i, wager, sb, tip in zip(taken, per_hand_wager, per_hand_sidebets, per_hand_dealer_bet)
         ]
 
-        # Table order: rightmost active screen spot first, working left --
-        # see table_order() -- reused for dealing, early-surrender/insurance
-        # prompts, and the player's turn, so the whole round proceeds
-        # around the table in one consistent direction.
-        self.play_order: List[int] = table_order(num_hands)
+        # The order the round goes round the table in -- positions in
+        # self.spots, which is already in dealing order (first base first:
+        # the dealer's left to right) -- reused for dealing, the early-
+        # surrender/insurance prompts and the player's turn, so the whole
+        # round proceeds in one consistent direction.
+        self.play_order: List[int] = list(range(len(self.spots)))
 
         # Standard deal order: each active spot gets a card (in table
         # order), then the dealer, twice.
@@ -849,7 +1102,7 @@ class Round:
             if hand.is_split and not self.rules.das:
                 return "Double after split is off (das off)."
             if not self.session.can_afford(hand.bet):
-                return "Not enough bankroll to double."
+                return "Not enough chips to double." if self.session.rack is not None else "Not enough bankroll to double."
             return "Doubling isn't allowed on this hand."
 
         if action == "split":
@@ -861,7 +1114,7 @@ class Round:
                     return "Single-deck games allow one split per hand."
                 return f"Max split hands reached (splitmax {limit})."
             if not self.session.can_afford(hand.bet):
-                return "Not enough bankroll to split."
+                return "Not enough chips to split." if self.session.rack is not None else "Not enough bankroll to split."
             return "Splitting isn't allowed on this hand."
 
         if action == "surrender":
@@ -925,9 +1178,14 @@ class Round:
         from the hand's original two cards before the double card is
         drawn. A hard 12+ always deals its double card face up instead,
         so a bust is immediately visible and settles right away, same as
-        any other bust."""
-        self.session.adjust_bankroll(-hand.bet)
+        any other bust.
+
+        The hand's dealer's bet doubles with it, if the Session Balance
+        covers that too; if not, the double goes ahead without it."""
+        tip = hand.dealer_bet if hand.dealer_bet > 0 and self.session.can_afford(hand.bet + hand.dealer_bet) else 0.0
+        self.session.adjust_bankroll(-(hand.bet + tip))
         hand.bet *= 2
+        hand.dealer_bet += tip
         hand.doubled = True
         facedown_eligible = hand.is_soft or hand.best_value <= 11
         hand.add_card(self._draw())
@@ -938,7 +1196,10 @@ class Round:
             self._record_settlement(spot, hand, outcome, payout)
 
     def _do_split(self, spot: Spot, hand: Hand) -> None:
-        self.session.adjust_bankroll(-hand.bet)
+        # The new hand gets a dealer's bet the size of the spot's, if the
+        # Session Balance covers that too; if not, the split goes ahead without.
+        tip = spot.dealer_bet if spot.dealer_bet > 0 and self.session.can_afford(hand.bet + spot.dealer_bet) else 0.0
+        self.session.adjust_bankroll(-(hand.bet + tip))
         kept, moved = hand.cards[0], hand.cards[1]
         is_aces = kept.rank == "A"
 
@@ -946,7 +1207,7 @@ class Round:
         hand.is_split = True
         hand.is_split_aces = is_aces
 
-        new_hand = Hand(cards=[moved], bet=hand.bet, is_split=True, is_split_aces=is_aces)
+        new_hand = Hand(cards=[moved], bet=hand.bet, is_split=True, is_split_aces=is_aces, dealer_bet=tip)
 
         hand.add_card(self._draw())
         new_hand.add_card(self._draw())
@@ -1067,8 +1328,25 @@ class Round:
         eventual full-round settlement below and by the earlier immediate
         settlements (a lone player blackjack, an accepted even money)."""
         hand.settled = True
-        self.session.adjust_bankroll(payout)
+        self.session.adjust_bankroll(payout, size=hand.bet)
         self.results.append(HandResult(spot.index, hand, outcome, payout))
+        if hand.dealer_bet > 0:
+            self._settle_dealer_bet(hand, outcome, payout)
+
+    def _settle_dealer_bet(self, hand: Hand, outcome: str, payout: float) -> None:
+        """A hand's dealer's bet goes the way of the hand: a win pays it at
+        the hand's odds -- even money (on a doubled hand, on the doubled
+        tip), 3:2 on a blackjack -- and the dealer takes the lot; a push
+        hands it back to the player; a loss or a surrender leaves it with
+        the house."""
+        if outcome == "player_win":
+            hand.dealer_bet_outcome = "win"
+            hand.dealer_take = hand.dealer_bet * payout / hand.bet  # the tip and its winnings, at the hand's odds
+        elif outcome == "push":
+            hand.dealer_bet_outcome = "push"
+            self.session.adjust_bankroll(hand.dealer_bet, size=hand.dealer_bet)
+        else:
+            hand.dealer_bet_outcome = "loss"
 
     def _settle_immediate_blackjacks(self) -> None:
         """Settle every spot's still-unsettled natural blackjack the moment
@@ -1159,7 +1437,7 @@ class Round:
                     continue
                 win = wager * (1 + multiplier) if outcome else 0.0
                 if win:
-                    self.session.adjust_bankroll(win)
+                    self.session.adjust_bankroll(win, size=wager)
                 self.side_bet_results.append(
                     SideBetResult(spot.index, name, wager, label, multiplier, win, key, category_key)
                 )
@@ -1175,7 +1453,7 @@ class Round:
                 continue
             win = wager * 3 if dealer_bj else 0.0
             if win:
-                self.session.adjust_bankroll(win)
+                self.session.adjust_bankroll(win, size=wager)
             self.side_bet_results.append(SideBetResult(spot.index, "Insurance", wager, None, 2.0, win, "insurance"))
 
     def _settle_buster(self) -> None:
@@ -1199,7 +1477,7 @@ class Round:
                 continue
             win = buster_wager * (1 + multiplier) if outcome else 0.0
             if win:
-                self.session.adjust_bankroll(win)
+                self.session.adjust_bankroll(win, size=buster_wager)
             self.side_bet_results.append(
                 SideBetResult(
                     spot.index, SIDE_BET_LABELS["dealer_buster"], buster_wager, label, multiplier, win,
@@ -1239,7 +1517,7 @@ class Round:
         that sequence hasn't actually been shown on screen yet."""
         if deal_progress is not None:
             seq = initial_deal_sequence(self.play_order)
-            spot_shown: Dict[int, int] = {}
+            spot_shown: Dict[int, int] = {}  # position in self.spots -> cards shown
             dealer_shown = 0
             for recipient in seq[:deal_progress]:
                 if recipient is None:
@@ -1247,8 +1525,8 @@ class Round:
                 else:
                     spot_shown[recipient] = spot_shown.get(recipient, 0) + 1
             cards: List[Card] = []
-            for spot in self.spots:
-                n = spot_shown.get(spot.index, 0)
+            for position, spot in enumerate(self.spots):
+                n = spot_shown.get(position, 0)
                 cards.extend(spot.hands[0].cards[:n])
             if dealer_shown >= 1:
                 # Only the up-card -- the deal sequence's second dealer
@@ -1285,14 +1563,18 @@ class Round:
         true_count = round(running / decks_remaining * 2) / 2
         return running, true_count
 
+    def spot_at(self, index: int) -> Optional[Spot]:
+        """The table's spot `index` (see NUM_SPOTS), if it's in this round."""
+        return next((spot for spot in self.spots if spot.index == index), None)
+
     def summary_lines(self) -> List[str]:
         lines = []
         for r in self.results:
             label = OUTCOME_LABELS[r.outcome]
-            lines.append(f"Hand {r.spot_index + 1}: {label}  (${r.payout:,.2f} returned)")
+            lines.append(f"Spot {r.spot_index + 1}: {label}  (${r.payout:,.2f} returned)")
         for sb in self.side_bet_results:
             if sb.win_amount > 0:
-                lines.append(f"Hand {sb.spot_index + 1} {sb.name}: {sb.label}!  +${sb.win_amount:,.2f}")
+                lines.append(f"Spot {sb.spot_index + 1} {sb.name}: {sb.label}!  +${sb.win_amount:,.2f}")
             else:
-                lines.append(f"Hand {sb.spot_index + 1} {sb.name}: no win  (-${sb.wager:,.2f})")
+                lines.append(f"Spot {sb.spot_index + 1} {sb.name}: no win  (-${sb.wager:,.2f})")
         return lines

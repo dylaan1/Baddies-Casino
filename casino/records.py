@@ -28,10 +28,19 @@ class SessionRecord:
     side_pl: float  # side bets (and insurance)
     # Game-specific figures for the session's detail view, in order: (label, value).
     details: List[Tuple[str, str]] = field(default_factory=list)
+    surrendered: int = 0
+    game: str = ""  # which game it was ("Classic Blackjack")
+    # What the player's tips cost -- bets made for the dealer (blackjack's
+    # dealer's bet) -- counted in the total, apart from main and side bets.
+    dealer_bet_pl: float = 0.0
+    # What the session bought in for, and what its chips were worth when it
+    # ended -- None for sessions played before there were chips.
+    buy_in: Optional[float] = None
+    cash_out: Optional[float] = None
 
     @property
     def total_pl(self) -> float:
-        return self.main_pl + self.side_pl
+        return self.main_pl + self.side_pl + self.dealer_bet_pl
 
     @property
     def ev(self) -> Optional[float]:
@@ -51,10 +60,12 @@ class DealerRecord:
     wagered: float  # on main bets
     main_pl: float
     side_pl: float  # side bets (and insurance)
+    surrendered: int = 0
+    dealer_bet_pl: float = 0.0  # what the player's dealer's bets cost, with this dealer
 
     @property
     def total_pl(self) -> float:
-        return self.main_pl + self.side_pl
+        return self.main_pl + self.side_pl + self.dealer_bet_pl
 
     @property
     def ev(self) -> Optional[float]:

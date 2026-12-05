@@ -87,8 +87,7 @@ for case in range(1500):
     s.rules.das = rng.random() < 0.5
     s.rules.double_blackjack = rng.random() < 0.3
     s.rules.dealer_buster.enabled = True
-    for i in range(3):
-        s.wagers[i] = 10
+    for i in range(hands):
         s.side_bet_wagers[i]["dealer_buster"] = rng.choice([0, 10])
     for _ in range(3):
         r, err = S.play_round(s, rng, policy)
@@ -112,7 +111,7 @@ check([mc(6, 1), mc(6, 2), mc(6, 3), mc(3, 3), mc(12, 3)] == [28, 40, 52, 52, 52
 
 
 def new(decks, hands=1, **kw):
-    return engine.GameSession(1e6, rules_m.Rules(num_decks=decks, num_hands=hands, **kw), [10, 10, 10], None)
+    return engine.GameSession(1e6, rules_m.Rules(num_decks=decks, **kw), S.spot_wagers(hands), None)
 
 
 s = new(1)
@@ -152,17 +151,15 @@ check(s.ensure_shoe_ready() is True, "...51 left: reshuffled first (deckpen 0.95
 check(abs(new(3, 3, penetration=0.9).shoe.effective_penetration - (156 - 52) / 156) < 1e-9, "3 decks, 3 hands: the real depth is (156-52)/156, not the 0.90 asked for")
 check(abs(new(6, 3).shoe.effective_penetration - 0.75) < 1e-9, "6 decks at the default deckpen: still 75% (the floor doesn't bite)")
 
-# changing the hand count re-checks the shoe (before any wager is sized against its count)
+# betting on more spots re-checks the shoe (before any wager is sized against its count)
 s = new(6, 1, penetration=0.95)
 S.burn_to(s, 45)                                        # fine for 1 hand (28), too short for 3 (52)
-check(s.ensure_shoe_ready() is False, "6 decks, 1 hand, 45 cards left: fine")
-msg = commands.handle_command("hands 3", s, round_open=True)
-check("new shoe" not in msg and s.shoe.cards_remaining == 45, "'hands 3' while a round is on screen never reshuffles under it")
-s.rules.num_hands = 1
-msg = commands.handle_command("hands 3", s)
-check("new shoe shuffled in" in msg and "3 hand(s)" in msg and s.shoe.cards_remaining == 312, f"'hands 3' with too few cards left reshuffles at once: {msg}")
-msg = commands.handle_command("hands 2", s)
-check(msg == "Playing 2 hand(s) per round", "...and fewer hands never does")
+check(s.ensure_shoe_ready() is False, "6 decks, 1 spot, 45 cards left: fine")
+check(s.try_set_wager(1, 10) is None and s.try_set_wager(2, 10) is None and s.rules.num_hands == 3
+      and s.shoe.min_cards_left == 52 and s.shoe.cards_remaining == 45,
+      "a bet on two more spots makes it 3 hands and raises the floor to 52 -- the bet itself never reshuffles (a round may be on screen)")
+check(s.ensure_shoe_ready() is True and s.shoe.cards_remaining == 312, "...and the next check before a round reshuffles (what the game does right after a bet)")
+check(s.try_set_wager(2, 0) is None and s.rules.num_hands == 2 and s.shoe.min_cards_left == 40, "...giving a spot up lowers it again")
 
 ui_s = new(1)
 check("1 DECK  •  54%" in ui.rules_summary(ui_s), f"the header shows the real depth: {ui.rules_summary(ui_s)[:28]}")
@@ -170,27 +167,29 @@ check("2 DECK  •  80%" in ui.rules_summary(new(2, penetration=0.95)), "...80% 
 check(ui.rules_summary(new(2, penetration=0.95)).endswith("•  3:2  •  S17  •  LATE SURRENDER  •  DAS  •  NO RSA"),
       f"every game rule is on that line, the payout and soft 17 just tagged (the felt prints them in full): {ui.rules_summary(new(2, penetration=0.95))}")
 
-# ---- hands: no lock, capped at 2 on a single deck
-s = make_session = S.make_session(1, 1)
+# ---- spots: a bet takes one, no lock, capped at 2 on a single deck
+s = S.make_session(1, 1)
 rng = random.Random(5)
 ok = True
 for want in [1, 2, 2, 1, 2, 1, 1, 2]:
-    err = s.try_set_num_hands(want)
+    err = s.try_set_wager(1, 10 if want == 2 else 0)
     r, err2 = S.play_round(s, rng, "basic")
     ok = ok and err is None and r is not None and len(r.spots) == want
     s.ensure_shoe_ready()
-check(ok, "single deck: switching between 1 and 2 hands between any two rounds works, mid-shoe or not")
-check(s.try_set_num_hands(3) == "Single-deck games are limited to 2 hands." and s.rules.num_hands == 2, "...3 hands is refused")
-check(commands.handle_command("hands 1", s) == "Playing 1 hand(s) per round" and commands.handle_command("hands 2", s) == "Playing 2 hand(s) per round",
-      "the 'hands' command has no lock message")
-check(not hasattr(s, "shoe_hands") and not hasattr(s, "lock_shoe_hands"), "there is no per-shoe hand lock in the engine")
-s6 = new(6, 3)
-check(s6.try_set_num_hands(3) is None and s6.try_set_num_hands(1) is None, "multi-deck: any hand count, any time")
+check(ok, "single deck: switching between 1 and 2 spots between any two rounds works, mid-shoe or not")
+check(s.try_set_wager(2, 10) == "You can play up to 2 spots at once on a single deck." and s.wagers[2] == 0 and s.rules.num_hands == 2,
+      "...a 3rd spot is refused")
+check("no 'hands' command" in commands.handle_command("hands 2", s), f"the 'hands' command is gone, and says what to do instead: {commands.handle_command('hands 2', s)}")
+check(not hasattr(s, "shoe_hands") and not hasattr(s, "lock_shoe_hands") and not hasattr(s, "try_set_num_hands"),
+      "there is no per-shoe hand lock, nor a hand count to set, in the engine")
+s6 = new(6, 1)
+check(s6.try_set_wager(1, 10) is None and s6.try_set_wager(2, 10) is None and s6.try_set_wager(2, 0) is None and s6.try_set_wager(1, 0) is None,
+      "multi-deck: spots taken and given up any time")
 
 # ---- command messages
 s = new(6, 3)
 msg = commands.handle_command("decks 1", s)
-check("24 cards" in msg and "at most 2 hands" in msg and "one split" in msg, f"'decks 1' explains: {msg[:110]}...")
+check("24 cards" in msg and "at most 2 spots" in msg and "one split" in msg, f"'decks 1' explains: {msg[:110]}...")
 check("80%" in commands.handle_command("decks 2", s), "'decks 2' mentions the 80% cap")
 msg = commands.handle_command("decks 3", s)
 check("16 + 12 per hand" in msg and "52 for 3 hand(s)" in msg, f"'decks 3' explains the per-hand floor: {msg[-80:]}")

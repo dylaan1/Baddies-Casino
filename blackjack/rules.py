@@ -83,7 +83,7 @@ class Rules:
     table_max: float = 5000.0  # max main wager on a single hand
     default_bet: float = 10.0
     default_bankroll: float = 10_000.0  # bankroll 'bank reset' resets to
-    num_hands: int = 1  # simultaneous hands to play, 1-3
+    num_hands: int = 1  # hands in play: how many spots the player has bet on (kept up by GameSession; the shoe is cut sooner for more)
 
     power_poker: SideBetRules = field(default_factory=SideBetRules)
     star21: SideBetRules = field(default_factory=SideBetRules)

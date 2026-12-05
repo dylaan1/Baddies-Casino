@@ -18,5 +18,7 @@ A plain main-wager loss, push, or surrender (no double, no bust) stays
 silent -- only a win, a bust, a losing double, or a dealer blackjack gets
 a sound beyond the ordinary card-deal ones.
 
-Playback runs via whichever of `afplay`/`paplay`/`aplay`/`ffplay`/`mpg123`
-is found on the system `PATH`.
+On macOS, one long-lived player (`NSSound`, run through `osascript`) loads
+every sound once when the game starts and plays each cue straight away, at
+most four copies of a sound at once. Elsewhere, playback runs via whichever
+of `paplay`/`aplay`/`ffplay`/`mpg123` is found on the system `PATH`.

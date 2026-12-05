@@ -81,6 +81,28 @@ class Game:
 
     # ---- things every test needs ----
 
+    BUY_IN_PROMPT = "Enter a session buy-in amount:"
+
+    def sit_down(self, wait=6.0, bet=10):
+        """Wait for the buy-in window a game opens with, and take its default buy-in (Enter moves to Play,
+        Enter again plays). True once the table is showing. The table opens with every spot free; a `bet` (bet=None: none)
+        is put on the spot the cursor starts on (spot 3 of 4 from first base -- the second from the left
+        on screen), ready to deal."""
+        end = time.time() + wait
+        while time.time() < end and self.BUY_IN_PROMPT not in self.text():
+            self.pump(0.2)
+        if self.BUY_IN_PROMPT not in self.text():
+            return False
+        self.send("\r", 0.4)
+        self.send("\r", 2.5)
+        if "Session Balance:" not in self.text():
+            return False
+        if bet is not None:
+            self.send(str(bet), 0.4)
+            self.send("\r", 0.8)
+            return "[RETURN] to Deal" in self.text()
+        return True
+
     def line_with(self, needle):
         """The first screen line containing `needle`, with the box-drawing characters stripped."""
         for line in self.text().splitlines():
@@ -104,10 +126,11 @@ class Game:
         return "[RETURN] to Deal" in self.text()
 
     def wager_row(self):
-        """The three wager cells of the betting grid as strings, or None."""
+        """The four wager cells of the betting grid as strings, left to right on screen (spot 4 of 4 from
+        first base first; an open spot reads "0"), or None."""
         for line in self.text().splitlines():
             clean = re.sub(r"[│┌┐└┘─╭╮╰╯()░▒▄▀▌▐▖▗▘▝]", " ", line).replace("▼", "0")   # box edges, the spots' shading, card edges; ▼ is a $0 wager
-            m = re.search(r"(?<![\d.$,])(\d[\d.,]*)\s+[♦▓]\s+(\d[\d.,]*)\s+[♦▓]\s+(\d[\d.,]*)(?![\d.,])", clean)
+            m = re.search(r"(?<![\d.$,])(\d[\d.,]*)\s+[♦▓]\s+(\d[\d.,]*)\s+[♦▓]\s+(\d[\d.,]*)\s+[♦▓]\s+(\d[\d.,]*)(?![\d.,])", clean)
             if m and "$" not in clean:
                 return tuple(m.groups())
         return None
