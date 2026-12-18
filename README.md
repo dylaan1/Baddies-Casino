@@ -42,6 +42,13 @@ casino       # the casino floor
 blackjack    # straight to the blackjack table
 ```
 
+On a Mac you can also build an app to click on instead, in your Applications folder with all your others
+(see [Installation](#installation)):
+
+```bash
+python3 bin/build-app    # builds /Applications/Baddie's Casino.app
+```
+
 ## How the casino works
 
 Baddie's Casino is laid out like a real one. You come in through the **casino floor**, sit down at a
@@ -194,6 +201,25 @@ source ~/.zshrc                  # or open a new terminal
 Running the installer again (after moving the folder, say) updates the aliases in place, and your shell file
 is backed up first whenever it changes.
 
+**Mac app** (optional): to start the casino with a click, from your Applications folder like any other app
+(or from Launchpad, Spotlight, or the Dock):
+
+```bash
+python3 bin/build-app                              # builds /Applications/Baddie's Casino.app
+python3 bin/build-app --icon ~/Desktop/logo.png    # with another icon, leaving assets/app-icon.png alone
+python3 bin/build-app --dest ~/Desktop             # in another folder
+```
+
+The app opens a Terminal window of its own and starts the casino floor in it, just as typing `casino` does, so
+everything above about full screen still applies. When you quit the casino, the window closes. If the casino
+stops with an error, the window stays open so you can read it. Drag the app onto the Dock to keep it there.
+
+The icon is `assets/app-icon.png`. To change it, save a square PNG over that file (1024 × 1024, with a
+transparent background) and run `python3 bin/build-app` again. For the standard macOS shape, keep the artwork
+inside a rounded square about 824 × 824, centered, with the corners rounded about 185 pixels. Rebuilding also
+updates the app after you move the project folder, and only ever replaces an app the builder made. If the Dock
+still shows the old icon after a rebuild, take the app off the Dock and drag it back on.
+
 **Other ways to start**
 
 ```bash
@@ -221,7 +247,8 @@ Nothing is kept inside the project folder, so updating the code never touches yo
 Baddies-Casino/
 ├── casino/         the casino floor, its marquee and Data windows, and the bank
 ├── blackjack/      Classic Blackjack: the rules engine, the table on screen, history and stats
-├── bin/            the launchers behind the `casino` and `blackjack` aliases, and their installer
+├── bin/            the launchers behind the `casino` and `blackjack` aliases, their installer, and the Mac app's builder
+├── assets/         the Mac app's icon (app-icon.png)
 ├── tests/          the test suite and analysis tools
 ├── BLACKJACK.md    the full guide: the floor, the bank, and every blackjack rule and command
 └── README.md

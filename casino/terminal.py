@@ -21,6 +21,9 @@ Every question to Terminal goes through osascript and takes a fraction of
 a second, so they're only asked at launch and when the window changes size.
 Other terminals can't be asked: there the only check is the window's size.
 BADDIES_ALLOW_WINDOWED=1 in the environment turns all of it off.
+
+When the Baddie's Casino app opened the window (bin/build-app), the window
+closes itself once the casino quits: see close_window_after_exit.
 """
 from __future__ import annotations
 
@@ -205,6 +208,58 @@ def enter_full_screen(window_id: int) -> bool:
         return True
     _applescript(f'tell application "Terminal" to set zoomed of window id {window_id} to true')
     return False
+
+
+# Closes the Terminal window (in Terminal, each tab is a window of its own)
+# whose tab is on the tty given -- once nothing runs in it any more, so Terminal
+# never asks whether to stop what's running. Gives up, leaving the window be,
+# after CLOSE_WAIT seconds, or if the window somehow holds other tabs too.
+CLOSE_WAIT = 15
+_CLOSE_JS = r"""
+function run(argv) {
+  var tty = argv[0], wait = Number(argv[1]);
+  var T = Application("Terminal");
+  for (var waited = 0; waited <= wait; waited += 0.25) {
+    var win = null, tab = null;
+    var wins = T.windows();
+    for (var i = 0; i < wins.length && !tab; i++) {
+      var tabs = wins[i].tabs();
+      for (var j = 0; j < tabs.length; j++) {
+        if (tabs[j].tty() === tty) { win = wins[i]; tab = tabs[j]; break; }
+      }
+    }
+    if (!tab) { return "gone"; }
+    if (tab.processes().length === 0) {
+      if (win.tabs().length !== 1) { return "shared"; }
+      win.close();
+      return "closed";
+    }
+    delay(0.25);
+  }
+  return "busy";
+}
+"""
+
+
+def close_window_after_exit() -> bool:
+    """For the Baddie's Casino app: have Terminal close this window once the
+    shell in it has finished, after the casino quits. The window can't close
+    while anything still runs in it -- this program included -- without
+    Terminal asking first, so the closing is left to a process of its own,
+    cut off from the window (a new session, no tty), which waits for the
+    window to go quiet. True if that process was started."""
+    tty = _tty()
+    if sys.platform != "darwin" or os.environ.get("TERM_PROGRAM") != "Apple_Terminal" or tty is None:
+        return False
+    try:
+        subprocess.Popen(
+            ["osascript", "-l", "JavaScript", "-e", _CLOSE_JS, tty, str(CLOSE_WAIT)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
+    return True
 
 
 _last_check = {"at": 0.0, "full": True}
