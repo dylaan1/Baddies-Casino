@@ -29,6 +29,23 @@ the file, so running the installer again (after moving the repository, say)
 updates that block in place, and the file is backed up beside itself first
 whenever it changes.
 
+### The Mac app
+
+To start the casino with a click from your Applications folder (or Launchpad, Spotlight, or the Dock),
+build the app once:
+
+```bash
+python3 bin/build-app      # /Applications/Baddie's Casino.app (--icon FILE, --dest FOLDER)
+```
+
+The app opens a Terminal window of its own and runs the casino floor in it,
+the same as the `casino` alias, and that window closes when you quit the
+casino (it stays open if the casino stops with an error, so you can read
+it). The icon is `assets/app-icon.png`, a square 1024 × 1024 PNG. Save a new
+one over it and build again to change it. Building again also updates the
+app after the repository moves, and only ever replaces an app the builder
+made.
+
 A **marquee** runs round the very edge of the screen, like an old Vegas
 sign: a light in every third outer cell (two dark cells between each),
 alternating bright green and bright red, all chasing clockwise one cell at a
@@ -1077,6 +1094,7 @@ table, so there's no separate command to look them up.
 |---|---|
 | `../bin/casino`, `../bin/blackjack` | Launchers the `casino` / `blackjack` shell aliases run: each game from any folder, without changing it |
 | `../bin/install-aliases` | Adds those aliases to `~/.zshrc` (or `--rc FILE`), in one marked, backed-up block |
+| `../bin/build-app` | Builds the Mac app, `Baddie's Casino.app`, with its icon from `../assets/app-icon.png`: it opens the casino in a Terminal window of its own, which closes when the casino quits |
 | `../casino/floor.py` | The casino floor (`python3 -m casino`, via `../casino/__main__.py`): the sign, the banner, the Games / Bank / Data menus, launching a game |
 | `../casino/marquee.py` | The marquee lights chasing clockwise round the screen's edge |
 | `../casino/data_views.py` | The Data windows: choosing a game, its Historical Session Data (table and session detail), its P/L Chart |
@@ -1122,7 +1140,7 @@ CSBJ_FULL=1 python3 -m unittest discover -s tests   # also the mutation check an
 | `check_split_cap.py` | One split per hand on a single deck, and only there |
 | `check_history_reshuffle.py` | How the log records a round that ran the shoe dry (start shoe, the `reshuffled_mid_round` flag, the exact cards of both shoes), the dealer of every shoe and hand (one let go mid-shoe included), and upgrades of older database versions (the dealers filled in where the saved rules show them; an upgrade that fails part-way leaving the database as it was) |
 | `check_stats_and_import.py` | Every lifetime and session figure comes from the database; the one-time import of an older game's stats (including negative figures); `newsession`, `bank reset`, and `--db` |
-| `check_launchers.py` | The shell aliases: the launchers from another folder (a same-named module there isn't picked up instead), and the installer (added once, updated in place, backed up, written through a symlink, the rest of the file untouched, the aliases working in zsh) |
+| `check_launchers.py` | The shell aliases: the launchers from another folder (a same-named module there isn't picked up instead), and the installer (added once, updated in place, backed up, written through a symlink, the rest of the file untouched, the aliases working in zsh). On macOS, the Mac app's builder: the app's Info.plist, version and notice, its launcher and the command it has Terminal open (the casino with `--app`, a path with spaces quoted), the icon in all ten sizes, a rebuild replacing only its own app, and an icon that isn't square refused, a small one noted, a missing one reported |
 | `check_table.py` | The table's look apart from the screen: the rules on the felt follow the rules in play (a change waits for the next shoe), the limits line (as one range, bet by bet, shortened when tight, on two lines when tighter still), the dealer's bet (its limits, cleared after each round, matched on a split and a double when the Session Balance covers it, what a win, a blackjack, a push and a loss do with it, recorded with each hand, and the Dealer Tips stats), chip colors by wager, the shoe/tray gauge (the cut card coming up toward the front), the shoe count the card backs alternate on, the dealer rotation (every session and six shoes, none twice in three, carried across sessions), `hire`/`fire`, and the peek's size |
 | `check_casino.py` | The casino bank (the balance rule, two programs sharing it, a failed write, a corrupt file), chips (a buy-in's seat, wins and losses settling against the Session Balance only, `buyin`/`colorup`, cash-out on leaving, a dead game's seat cashed in, the buy-in window's rules), the session log's game/buy-in/cash-out and W-L-P-X, blackjack's old bankroll moving in exactly once and never being lost, blackjack's bank commands and results landing in the right column, the floor's layout, menus (Bank flowing into Data), focus, clicks, and bank options, the marquee (a light every third outer cell at every window size, alternating with no seam, moving clockwise), the line chart, and blackjack's records read back exactly and read-only (each session's dealers, and P/L by Dealer adding up to the sessions) |
 | `check_data_safety.py` | `export`, `backup`, `restore` (and rejecting bad backups), crash recovery, corrupt or newer files, atomic saves, and playing on with no database |

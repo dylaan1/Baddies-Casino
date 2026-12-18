@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Build Baddie's Casino as a Mac app, an icon to double-click instead of
+typing `casino`, pointing at this copy of the repository:
+
+    python3 bin/build-app                              # /Applications/Baddie's Casino.app
+    python3 bin/build-app --icon ~/Desktop/logo.png    # with another icon
+    python3 bin/build-app --dest ~/Desktop             # somewhere else
+
+The app opens a Terminal window of its own and runs the casino floor in it,
+just as the `casino` alias does: Terminal is what draws the casino (full
+screen, the Pro look, and the permissions Terminal already has), so nothing
+about the game changes. When the casino quits, that window closes. If the
+casino stops with an error, the window stays open to show it.
+
+The icon is assets/app-icon.png unless --icon names another picture: a square
+PNG, ideally 1024 x 1024 with a transparent background (an .icns file is
+used as it is). Running this again rebuilds the app in place: after a new
+icon, say, or after moving the repository. Only an app this script built is
+ever replaced."""
+import argparse
+import ast
+import os
+import plistlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+REPO = Path(__file__).resolve().parent.parent
+APP_NAME = "Baddie's Casino"
+BUNDLE_ID = "io.github.dylaan1.baddies-casino"
+EXECUTABLE = "baddies-casino"   # Contents/MacOS/: the script the app runs when it's opened
+COMMAND_FILE = "casino.command"  # Contents/Resources/: what that script has Terminal open
+DEFAULT_ICON = REPO / "assets" / "app-icon.png"
+DEFAULT_DEST = Path("/Applications")  # beside every other app
+# Every size macOS asks an app icon for: (points, scale).
+ICON_SIZES = [(16, 1), (16, 2), (32, 1), (32, 2), (128, 1), (128, 2), (256, 1), (256, 2), (512, 1), (512, 2)]
+LSREGISTER = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+
+
+class BuildError(Exception):
+    """Something to tell the player instead of a traceback."""
+
+
+def version(repo: Path = REPO) -> str:
+    text = (repo / "blackjack" / "__init__.py").read_text(encoding="utf8")
+    found = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', text, re.M)
+    return found.group(1) if found else "0"
+
+
+def notice(repo: Path = REPO) -> str:
+    """The intellectual-property notice from the casino floor's bottom line
+    (read from the source, not imported, so building runs no game code)."""
+    tree = ast.parse((repo / "casino" / "floor.py").read_text(encoding="utf8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "NOTICE" for t in node.targets):
+            return ast.literal_eval(node.value)
+    return ""
+
+
+def info_plist(repo: Path = REPO) -> dict:
+    v = version(repo)
+    return {
+        "CFBundleName": APP_NAME,
+        "CFBundleDisplayName": APP_NAME,
+        "CFBundleIdentifier": BUNDLE_ID,
+        "CFBundleExecutable": EXECUTABLE,
+        "CFBundleIconFile": "AppIcon",
+        "CFBundlePackageType": "APPL",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleShortVersionString": v,
+        "CFBundleVersion": v,
+        "LSApplicationCategoryType": "public.app-category.casino-games",
+        # The app only hands the casino to Terminal and is gone in a moment, so it
+        # keeps out of the Dock instead of bouncing there while it does.
+        "LSUIElement": True,
+        "NSHighResolutionCapable": True,
+        "NSHumanReadableCopyright": notice(repo),
+    }
+
+
+def launcher_script() -> str:
+    return (
+        "#!/bin/sh\n"
+        "# Baddie's Casino.app: open the casino in a Terminal window of its own.\n"
+        "# Written by bin/build-app -- run it again to update.\n"
+        f'exec /usr/bin/open -b com.apple.Terminal "$(dirname "$0")/../Resources/{COMMAND_FILE}"\n'
+    )
+
+
+def command_script(repo: Path = REPO, command: Optional[str] = None) -> str:
+    """What Terminal runs in the app's window: the casino floor (or, for the
+    checks, `command`), the window closing after a clean quit."""
+    run = command or f"python3 {shlex.quote(str(repo / 'bin' / 'casino'))} --app"
+    return (
+        "#!/bin/sh\n"
+        "# What Baddie's Casino.app opens in Terminal: the casino floor, as the `casino`\n"
+        "# alias runs it, with --app so the window closes once the casino quits.\n"
+        "# Written by bin/build-app -- run it again to update.\n"
+        "clear\n"
+        f"{run} && exit\n"
+        "echo\n"
+        "echo \"Baddie's Casino stopped with an error (above). Press Return to close.\"\n"
+        "read -r _\n"
+    )
+
+
+def _write_executable(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf8")
+    os.chmod(path, 0o755)
+
+
+def image_size(path: Path) -> Tuple[int, int]:
+    done = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(path)], capture_output=True, text=True)
+    w = re.search(r"pixelWidth:\s*(\d+)", done.stdout)
+    h = re.search(r"pixelHeight:\s*(\d+)", done.stdout)
+    if done.returncode != 0 or not (w and h):
+        raise BuildError(f"Couldn't read {path} as a picture.")
+    return int(w.group(1)), int(h.group(1))
+
+
+def make_icns(source: Path, out: Path, workdir: Path) -> List[str]:
+    """Turn `source` into the app's .icns at `out`, every size macOS wants;
+    returns any notes about the picture."""
+    if source.suffix.lower() == ".icns":
+        shutil.copyfile(source, out)
+        return []
+    width, height = image_size(source)
+    if width != height:
+        raise BuildError(f"The icon has to be square, and {source} is {width} x {height}.")
+    notes = []
+    if width < 1024:
+        notes.append(f"the icon is {width} x {height}; macOS shows icons up to 1024 x 1024, so it may look soft when large")
+    iconset = workdir / "AppIcon.iconset"
+    iconset.mkdir()
+    for points, scale in ICON_SIZES:
+        px = str(points * scale)
+        name = f"icon_{points}x{points}{'@2x' if scale == 2 else ''}.png"
+        subprocess.run(["sips", "-s", "format", "png", "-z", px, px, str(source), "--out", str(iconset / name)],
+                       check=True, capture_output=True)
+    done = subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(out)], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise BuildError(f"Couldn't make the icon from {source}: {done.stderr.strip()}")
+    return notes
+
+
+def built_here(app: Path) -> bool:
+    """True if `app` is a Baddie's Casino app this script built."""
+    try:
+        with open(app / "Contents" / "Info.plist", "rb") as fh:
+            return plistlib.load(fh).get("CFBundleIdentifier") == BUNDLE_ID
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return False
+
+
+def build(dest: Path = DEFAULT_DEST, repo: Path = REPO, icon: Path = DEFAULT_ICON,
+          command: Optional[str] = None, register: bool = True) -> Tuple[Path, List[str]]:
+    """Build the app in the folder `dest`, replacing one built there before;
+    returns the app's path and any notes. `register` tells Launchpad and
+    Spotlight about it straight away."""
+    if sys.platform != "darwin":
+        raise BuildError("The app is for macOS. Elsewhere, start the casino with `casino` or `python3 -m casino`.")
+    for tool in ("sips", "iconutil"):
+        if shutil.which(tool) is None:
+            raise BuildError(f"Can't find macOS's `{tool}`, which making the icon takes.")
+    if not icon.is_file():
+        raise BuildError(f"There's no icon at {icon}.")
+    dest.mkdir(parents=True, exist_ok=True)
+    app = dest / f"{APP_NAME}.app"
+    there = app.exists() or app.is_symlink()
+    if there and not built_here(app):
+        raise BuildError(f"{app} is already there, and this script didn't build it. "
+                         "Move it away, or build somewhere else with --dest.")
+
+    # Built beside where it goes, then swapped in, so a failed build leaves the old app as it was.
+    staging = Path(tempfile.mkdtemp(prefix=".baddies-casino-build-", dir=dest))
+    try:
+        new = staging / app.name
+        contents = new / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Resources").mkdir()
+        notes = make_icns(icon, contents / "Resources" / "AppIcon.icns", staging)
+        with open(contents / "Info.plist", "wb") as fh:
+            plistlib.dump(info_plist(repo), fh)
+        (contents / "PkgInfo").write_text("APPL????", encoding="ascii")
+        _write_executable(contents / "MacOS" / EXECUTABLE, launcher_script())
+        _write_executable(contents / "Resources" / COMMAND_FILE, command_script(repo, command))
+        if there:
+            os.replace(app, staging / "previous.app")
+        os.replace(new, app)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+    if register:
+        os.utime(app)  # so Finder shows the new icon, not one it remembers
+        if LSREGISTER.exists():
+            subprocess.run([str(LSREGISTER), "-f", str(app)], capture_output=True)
+    return app, notes
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="build-app", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--icon", type=Path, default=DEFAULT_ICON,
+                        help="the icon: a square PNG, ideally 1024 x 1024, or an .icns (default: assets/app-icon.png)")
+    parser.add_argument("--dest", type=Path, default=DEFAULT_DEST,
+                        help="the folder to put the app in (default: /Applications)")
+    args = parser.parse_args()
+    dest = args.dest.expanduser().resolve()
+    try:
+        app, notes = build(dest, icon=args.icon.expanduser().resolve())
+    except BuildError as exc:
+        sys.exit(str(exc))
+    except PermissionError:
+        # /Applications takes an administrator's account. Not sudo: an app built
+        # as root couldn't be rebuilt without it later.
+        sys.exit(f"This account can't add apps to {dest}. Build it in your own Applications folder instead:\n"
+                 "    python3 bin/build-app --dest ~/Applications")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Couldn't build the app: {exc}")
+    print(f"Built {app}")
+    for note in notes:
+        print(f"note: {note}")
+    print("Open it from your Applications folder, Launchpad or Spotlight, or drag it onto the Dock. "
+          "Run this again after changing the icon or moving the repository.")
+
+
+if __name__ == "__main__":
+    main()
